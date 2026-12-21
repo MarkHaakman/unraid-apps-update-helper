@@ -11,6 +11,8 @@ const AUH_JOBS_LOCK      = AUH_STATE_DIR . '/jobs.lock';
 const AUH_WORKER_LOCK    = AUH_STATE_DIR . '/worker.lock';
 const AUH_LOG_DIR        = AUH_STATE_DIR . '/logs';
 const AUH_TEMPLATES_DIR  = '/boot/config/plugins/dockerMan/templates-user';
+const AUH_USER_PREFS     = '/boot/config/plugins/dockerMan/userprefs.cfg';
+const AUH_AUTOSTART_FILE = '/var/lib/docker/unraid-autostart';
 const AUH_MAX_FINISHED   = 20;
 const AUH_MODES          = ['update', 'backup_update', 'restore'];
 const AUH_STATUS_QUEUED  = 'queued';
@@ -181,6 +183,32 @@ function auhCsrfToken(): string
 function auhHasUserTemplate(string $name): bool
 {
     return $name !== '' && is_file(AUH_TEMPLATES_DIR . "/my-{$name}.xml");
+}
+
+/**
+ * Container names in the order of Unraid's Docker tab, which is also the start order: the order the user arranged
+ * them in (dockerMan's userprefs.cfg), or else the autostart file. Containers missing from both aren't listed.
+ *
+ * @return array<string, int> container name => position
+ */
+function auhContainerOrder(): array
+{
+    $names = [];
+    if (is_file(AUH_USER_PREFS)) {
+        $prefs = parse_ini_file(AUH_USER_PREFS);
+        foreach (is_array($prefs) ? $prefs : [] as $name) {
+            if (is_string($name) && $name !== '') {
+                $names[] = $name;
+            }
+        }
+    }
+    if ($names === [] && is_file(AUH_AUTOSTART_FILE)) {
+        // One container per line, optionally followed by its start delay
+        foreach (file(AUH_AUTOSTART_FILE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            $names[] = explode(' ', trim($line))[0];
+        }
+    }
+    return array_flip(array_unique($names));
 }
 
 function auhEnsureStateDir(): void

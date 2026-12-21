@@ -446,4 +446,8 @@ if ($uncached !== []) {
     file_put_contents($cache_file, json_encode($cache));
 }
 
+// Same order as Unraid's Docker tab (the start order); unknown containers go last, by name
+$order = auhContainerOrder();
+usort($results, fn (array $a, array $b): int => [$order[$a['name']] ?? PHP_INT_MAX, $a['name']] <=> [$order[$b['name']] ?? PHP_INT_MAX, $b['name']]);
+
 echo json_encode($results);
