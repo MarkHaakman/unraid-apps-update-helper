@@ -56,14 +56,28 @@ function auhConfigList(string $value): array
 }
 
 /**
- * @param array<string, mixed> $labels
+ * The application version from an image's labels or, failing that, from its environment variables (a
+ * VERSION/APP_VERSION/IMAGE_VERSION variable or one ending in BUILD_VERSION, like APP_BUILD_VERSION; other *_VERSION
+ * variables usually hold the version of a dependency).
+ *
+ * @param array<mixed> $labels
+ * @param array<mixed> $env    "KEY=value" entries, as in an image config's Env
  */
-function extractVersionFromLabels(array $labels): string
+function extractVersionFromLabels(array $labels, array $env = []): string
 {
+    $fromEnv = null;
+    foreach ($env as $entry) {
+        if (is_string($entry) && preg_match('/^(?:VERSION|APP_VERSION|IMAGE_VERSION|\w*BUILD_VERSION)=(.+)$/', $entry, $matches)) {
+            $fromEnv = $matches[1];
+            break;
+        }
+    }
+
     $version = $labels['org.opencontainers.image.version']
         ?? $labels['build_version']
         ?? $labels['org.label-schema.version']
         ?? $labels['version']
+        ?? $fromEnv
         ?? "Unknown";
 
     if ( ! is_string($version)) {

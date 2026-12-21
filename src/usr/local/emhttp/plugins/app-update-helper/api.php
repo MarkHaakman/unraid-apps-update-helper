@@ -80,19 +80,23 @@ function curlMultiFetch(CurlMultiHandle $mh, array $requests): array
 }
 
 /**
- * Fetches the OCI labels and creation date of many remote images at once. Each step of the registry flow
- * (auth realm, token, manifest, per-arch manifest, config blob, blob redirect) runs for all images in parallel,
- * so the total time is a handful of round trips instead of growing with the number of images.
+ * Fetches the OCI labels, environment, creation date and manifest digest of many remote images at once. Each step of
+ * the registry flow (auth realm, token, manifest, per-arch manifest, config blob, blob redirect) runs for all images in
+ * parallel, so the total time is a handful of round trips instead of growing with the number of images.
+ *
+ * Docker Hub images whose labels and environment hold no version also get tags: the version tags of the repository's
+ * most recent tags by digest, to tell the version from the digest.
  *
  * @param array<string, array{0: string, 1: string, 2: string}> $images cache key => [registry, repository, tag]
- * @return array<string, array{labels: array<string, mixed>, created: string, found: bool}> keyed like $images;
- *         found is false when any step of the lookup failed, true when the image config was read (even without labels)
+ * @return array<string, array{labels: array<mixed>, env: array<mixed>, created: string, digest: string, tags: array<string, string>, found: bool}>
+ *         keyed like $images; found is false when any step of the lookup failed, true when the image config was read
+ *         (even without labels)
  */
 function fetchRemoteImageInfos(array $images): array
 {
     $results = [];
     foreach ($images as $key => $_) {
-        $results[$key] = ['labels' => [], 'created' => '', 'found' => false];
+        $results[$key] = ['labels' => [], 'env' => [], 'created' => '', 'digest' => '', 'tags' => [], 'found' => false];
     }
     if ($images === []) {
         return $results;
@@ -167,11 +171,15 @@ function fetchRemoteImageInfos(array $images): array
 
     $configDigests      = [];
     $subManifestRequest = [];
+    $manifestDigests    = [];
     foreach (curlMultiFetch($mh, $manifestRequests) as $key => $response) {
         $manifest = json_decode($response['body'], true);
-        if ( ! is_array($manifest)) {
+        if ( ! is_array($manifest) || $response['code'] < 200 || $response['code'] >= 300) {
             continue;
         }
+
+        // The digest of the manifest (list) the tag points to, as `docker pull` records it in the image's RepoDigests
+        $manifestDigests[$key] = 'sha256:' . hash('sha256', $response['body']);
 
         if ( ! isset($manifest['manifests']) || ! is_array($manifest['manifests'])) {
             $configDigests[$key] = $configDigestOf($response['body']);
@@ -231,8 +239,6 @@ function fetchRemoteImageInfos(array $images): array
         }
     }
 
-    curl_multi_close($mh);
-
     foreach ($configBodies as $key => $body) {
         $configData = json_decode($body, true);
         if ( ! is_array($configData)) {
@@ -242,10 +248,41 @@ function fetchRemoteImageInfos(array $images): array
         $configBlock   = is_array($configData['config'] ?? null) ? $configData['config'] : [];
         $results[$key] = [
             'labels'  => is_array($configBlock['Labels'] ?? null) ? $configBlock['Labels'] : [],
+            'env'     => is_array($configBlock['Env'] ?? null) ? $configBlock['Env'] : [],
             'created' => is_string($configData['created'] ?? null) ? $configData['created'] : '',
+            'digest'  => $manifestDigests[$key] ?? '',
+            'tags'    => [],
             'found'   => true,
         ];
     }
+
+    // 7. Without a version in the image, find it from the Docker Hub tags that point to the same digest
+    $tagRequests = [];
+    foreach ($results as $key => $result) {
+        [$registry, $repository] = $images[$key];
+        if ($result['found'] && $registry === 'registry-1.docker.io' && extractVersionFromLabels($result['labels'], $result['env']) === 'Unknown') {
+            $tagRequests[$key] = [CURLOPT_URL => "https://hub.docker.com/v2/repositories/{$repository}/tags?page_size=100"];
+        }
+    }
+
+    foreach (curlMultiFetch($mh, $tagRequests) as $key => $response) {
+        $tagData = json_decode($response['body'], true);
+        $tagList = is_array($tagData) && is_array($tagData['results'] ?? null) ? $tagData['results'] : [];
+        $tags    = [];
+        foreach ($tagList as $tag) {
+            $name   = is_array($tag) && is_string($tag['name'] ?? null) ? $tag['name'] : '';
+            $digest = is_array($tag) && is_string($tag['digest'] ?? null) ? $tag['digest'] : '';
+            // Only plain version tags (1.2.3, v1.2); of those on one digest the most specific one (1.2.3 over 1.2)
+            if ($digest !== '' && preg_match('/^v?\d+(?:\.\d+)+$/', $name) && strlen($name) > strlen($tags[$digest] ?? '')) {
+                $tags[$digest] = ltrim($name, 'v');
+            }
+        }
+        if (isset($results[$key])) {
+            $results[$key]['tags'] = $tags;
+        }
+    }
+
+    curl_multi_close($mh);
 
     return $results;
 }
@@ -282,36 +319,17 @@ function compareVersions(string $local, string $remote): string
     $localBase   = $localParts[0];
     $remoteBase  = $remoteParts[0];
 
-    preg_match('/^(\d+)\.(\d+)(?:\.(\d+))?/', $localBase, $lMatch);
-    preg_match('/^(\d+)\.(\d+)(?:\.(\d+))?/', $remoteBase, $rMatch);
-
-    if ($lMatch && $rMatch) {
-        $lMajor = (int)$lMatch[1];
-        $rMajor = (int)$rMatch[1];
-        $lMinor = (int)$lMatch[2];
-        $rMinor = (int)$rMatch[2];
-        $lPatch = isset($lMatch[3]) ? (int)$lMatch[3] : 0;
-        $rPatch = isset($rMatch[3]) ? (int)$rMatch[3] : 0;
-
-        if ($rMajor > $lMajor) {
-            return "Major";
-        }
-        if ($rMajor < $lMajor) {
-            return "";
-        }
-
-        if ($rMinor > $lMinor) {
-            return "Minor";
-        }
-        if ($rMinor < $lMinor) {
-            return "";
-        }
-
-        if ($rPatch > $lPatch) {
-            return "Patch";
-        }
-        if ($rPatch < $lPatch) {
-            return "";
+    // Compare every numeric part: major, minor, patch, then any further parts (like 1.2.3.4567) as a build
+    if (preg_match('/^\d+(?:\.\d+)+/', $localBase, $lMatch) && preg_match('/^\d+(?:\.\d+)+/', $remoteBase, $rMatch)) {
+        $lNumbers = array_map('intval', explode('.', $lMatch[0]));
+        $rNumbers = array_map('intval', explode('.', $rMatch[0]));
+        $levels   = ["Major", "Minor", "Patch"];
+        for ($i = 0; $i < max(count($lNumbers), count($rNumbers), 3); $i++) {
+            $l = $lNumbers[$i] ?? 0;
+            $r = $rNumbers[$i] ?? 0;
+            if ($r !== $l) {
+                return $r > $l ? ($levels[$i] ?? "Build") : "";
+            }
         }
     }
 
@@ -336,10 +354,34 @@ function compareVersions(string $local, string $remote): string
     return "Update Available";
 }
 
+/**
+ * Corrects the version comparison with the image digests, when both are known: the local image is up to date when it
+ * was pulled from the digest the tag points to now, and outdated otherwise, even when the versions don't show it
+ * (no version, the same version rebuilt, or a build counter that started over, like LinuxServer's ls99 -> ls10).
+ *
+ * @param list<string> $localDigests digests from the local image's RepoDigests
+ */
+function applyDigestCheck(string $updateType, string $local, string $remote, string $remoteDigest, array $localDigests): string
+{
+    if ($remoteDigest === '' || $localDigests === []) {
+        return $updateType;
+    }
+    if (in_array($remoteDigest, $localDigests, true)) {
+        return "";
+    }
+    if ($updateType !== "") {
+        return $updateType;
+    }
+    if ($local !== "Unknown" && $remote !== "Unknown" && explode('-', $local)[0] === explode('-', $remote)[0]) {
+        return "Build";
+    }
+    return "Update Available";
+}
+
 // --- MAIN EXECUTION ---
 
 // Each entry expires on its own clock: an hour after a successful lookup, 10 minutes after a failed one
-$cache_file       = '/tmp/docker_versions_cache_v6.json';
+$cache_file       = '/tmp/docker_versions_cache_v7.json';
 $cache_ttl        = 3600;
 $cache_failed_ttl = 600;
 $cache            = [];
@@ -392,13 +434,38 @@ foreach (fetchRemoteImageInfos($uncached) as $cache_key => $remoteInfo) {
     $cache[$cache_key] = $remoteInfo + ['fetched' => time()];
 }
 
+// The registry digests each local image was pulled by, from one `docker image inspect` of all of them
+$imageIds = [];
+foreach ($containers as $c) {
+    if (is_string($c['Image'] ?? null) && preg_match('/^sha256:[0-9a-f]+$/', $c['Image'])) {
+        $imageIds[$c['Image']] = true;
+    }
+}
+$localDigests = [];
+$imageOutput  = $imageIds === [] ? null : shell_exec('docker image inspect ' . implode(' ', array_keys($imageIds)) . ' 2>/dev/null');
+$imageInfos   = is_string($imageOutput) ? json_decode($imageOutput, true) : null;
+foreach (is_array($imageInfos) ? $imageInfos : [] as $imageInfo) {
+    if ( ! is_array($imageInfo) || ! is_string($imageInfo['Id'] ?? null)) {
+        continue;
+    }
+    $digests = [];
+    foreach (is_array($imageInfo['RepoDigests'] ?? null) ? $imageInfo['RepoDigests'] : [] as $repoDigest) {
+        if (is_string($repoDigest) && ($at = strrpos($repoDigest, '@')) !== false) {
+            $digests[] = substr($repoDigest, $at + 1);
+        }
+    }
+    $localDigests[$imageInfo['Id']] = $digests;
+}
+
 foreach ($containers as $c) {
     $config      = is_array($c['Config'] ?? null) ? $c['Config'] : [];
     $name        = is_string($c['Name'] ?? null) ? ltrim($c['Name'], '/') : '';
     $image       = is_string($config['Image'] ?? null) ? $config['Image'] : '';
     $localLabels = is_array($config['Labels'] ?? null) ? $config['Labels'] : [];
+    $localEnv    = is_array($config['Env'] ?? null) ? $config['Env'] : [];
+    $digests     = $localDigests[is_string($c['Image'] ?? null) ? $c['Image'] : ''] ?? [];
 
-    $local_version                     = extractVersionFromLabels($localLabels);
+    $local_version                     = extractVersionFromLabels($localLabels, $localEnv);
     list($registry, $repository, $tag) = parseDockerImage($image);
 
     $release_notes = $localLabels['org.opencontainers.image.documentation']
@@ -421,13 +488,31 @@ foreach ($containers as $c) {
     $cachedEntry = $cache[$cache_key] ?? null;
     $remoteInfo  = [
         'labels'  => is_array($cachedEntry) && is_array($cachedEntry['labels'] ?? null) ? $cachedEntry['labels'] : [],
+        'env'     => is_array($cachedEntry) && is_array($cachedEntry['env'] ?? null) ? $cachedEntry['env'] : [],
         'created' => is_array($cachedEntry) && is_string($cachedEntry['created'] ?? null) ? $cachedEntry['created'] : '',
+        'digest'  => is_array($cachedEntry) && is_string($cachedEntry['digest'] ?? null) ? $cachedEntry['digest'] : '',
+        'tags'    => is_array($cachedEntry) && is_array($cachedEntry['tags'] ?? null) ? $cachedEntry['tags'] : [],
     ];
 
-    $remoteLabels   = $remoteInfo['labels'];
-    $remote_version = empty($remoteLabels) ? "Unknown" : extractVersionFromLabels($remoteLabels);
-    $update_type    = compareVersions($local_version, $remote_version);
-    $released       = formatDaysAgo($remoteInfo['created']);
+    $remote_version = extractVersionFromLabels($remoteInfo['labels'], $remoteInfo['env']);
+
+    // Images without a version: take it from the Docker Hub version tag that points to the image's digest
+    $tagVersions = array_filter($remoteInfo['tags'], 'is_string');
+    if ($remote_version === "Unknown" && is_string($tagVersions[$remoteInfo['digest']] ?? null)) {
+        $remote_version = $tagVersions[$remoteInfo['digest']];
+    }
+    if ($local_version === "Unknown") {
+        foreach ($digests as $digest) {
+            if (is_string($tagVersions[$digest] ?? null)) {
+                $local_version = $tagVersions[$digest];
+                break;
+            }
+        }
+    }
+
+    $update_type = compareVersions($local_version, $remote_version);
+    $update_type = applyDigestCheck($update_type, $local_version, $remote_version, $remoteInfo['digest'], $digests);
+    $released    = formatDaysAgo($remoteInfo['created']);
 
     $results[] = [
         'name'            => $name,

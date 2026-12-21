@@ -191,7 +191,8 @@ function auhBackup(string $name, array $config, string $logFile): void
         throw new AuhJobFailed("Cannot create {$targetDir}.");
     }
     $labels  = is_array($info['Config'] ?? null) && is_array($info['Config']['Labels'] ?? null) ? $info['Config']['Labels'] : [];
-    $version = trim((string)preg_replace('/[^A-Za-z0-9._+-]+/', '-', extractVersionFromLabels($labels)), '-');
+    $env     = is_array($info['Config'] ?? null) && is_array($info['Config']['Env'] ?? null) ? $info['Config']['Env'] : [];
+    $version = trim((string)preg_replace('/[^A-Za-z0-9._+-]+/', '-', extractVersionFromLabels($labels, $env)), '-');
     $version = in_array($version, ['', 'Unknown'], true) ? '' : "_{$version}";
     $archive = "{$targetDir}/{$name}{$version}_" . date('Ymd_His') . ".{$extension}";
 
