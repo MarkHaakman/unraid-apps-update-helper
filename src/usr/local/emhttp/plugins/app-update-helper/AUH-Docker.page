@@ -1,5 +1,6 @@
 Menu="Docker"
 Title="App Update Helper"
+Icon="arrow-circle-o-up"
 ---
 <?php
 require_once '/usr/local/emhttp/plugins/app-update-helper/include/common.php';
@@ -48,10 +49,6 @@ $auhBackupReady = auhBackupDestinationValid(auhLoadConfig());
     .auh-modal .auh-modal-footer { text-align: right; }
     .auh-modal .auh-modal-hint { margin-right: 1em; opacity: 0.7; }
 </style>
-
-<div class="title">
-    <span class="left">Docker Application Versions</span>
-</div>
 
 <table class="version-table" id="app-versions-table">
     <thead>
