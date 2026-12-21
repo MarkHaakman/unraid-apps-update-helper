@@ -196,7 +196,8 @@ function auhBackup(string $name, array $config, string $logFile): void
     $version = in_array($version, ['', 'Unknown'], true) ? '' : "_{$version}";
     $archive = "{$targetDir}/{$name}{$version}_" . date('Ymd_His') . ".{$extension}";
 
-    $excludes = '';
+    // --ignore-case applies to the --exclude options after it, so */cache/* also skips Cache/
+    $excludes = ' --ignore-case';
     foreach (auhConfigList($config['backup_exclusions'] ?? '') as $pattern) {
         $excludes .= ' --exclude=' . escapeshellarg($pattern);
     }
