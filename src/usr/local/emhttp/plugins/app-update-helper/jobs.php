@@ -73,12 +73,14 @@ if ($action === 'backups') {
 if ($action === 'status') {
     $jobs = auhReadJobs();
 
-    // Safety net: restart the worker if jobs are waiting but nothing is processing them.
+    // Safety net: restart the worker if jobs are waiting but nothing is processing them, or if a nightly run died
+    // with containers stopped (a new worker starts those first).
+    $waiting = is_file(AUH_NIGHTLY_STOPPED);
     foreach ($jobs as $job) {
-        if ($job['status'] === AUH_STATUS_QUEUED && ! auhWorkerRunning()) {
-            auhStartWorker();
-            break;
-        }
+        $waiting = $waiting || $job['status'] === AUH_STATUS_QUEUED;
+    }
+    if ($waiting && ! auhWorkerRunning()) {
+        auhStartWorker();
     }
 
     $response = ['jobs' => $jobs];

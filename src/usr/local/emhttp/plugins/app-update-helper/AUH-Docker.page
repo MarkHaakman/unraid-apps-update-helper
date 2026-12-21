@@ -5,7 +5,16 @@ Icon="arrow-circle-o-up"
 <?php
 require_once '/usr/local/emhttp/plugins/app-update-helper/include/common.php';
 
-$auhBackupReady = auhBackupDestinationValid(auhLoadConfig());
+$auhConfig      = auhLoadConfig();
+$auhBackupReady = auhBackupDestinationValid($auhConfig);
+$auhAutoEnabled = ($auhConfig['auto_enabled'] ?? 'no') === 'yes';
+$auhDayNames    = ['1' => 'Mon', '2' => 'Tue', '3' => 'Wed', '4' => 'Thu', '5' => 'Fri', '6' => 'Sat', '0' => 'Sun'];
+$auhUpdateDays  = [];
+foreach ($auhDayNames as $auhDay => $auhDayName) {
+    if (in_array((string)$auhDay, auhConfigList($auhConfig['auto_update_days'] ?? ''), true)) {
+        $auhUpdateDays[] = $auhDayName;
+    }
+}
 ?>
 <style>
     .version-table { width: 100%; border-collapse: collapse; }
@@ -50,7 +59,19 @@ $auhBackupReady = auhBackupDestinationValid(auhLoadConfig());
     .auh-modal .auh-modal-hint { margin-right: 1em; opacity: 0.7; }
     .auh-bulk { margin-top: 12px; }
     .auh-bulk-list { text-align: left; max-height: 40vh; overflow: auto; margin: 0 0 8px 0; padding-left: 20px; }
+    .auh-auto-note { display: block; font-weight: normal; font-size: 11px; opacity: 0.75; }
+    .auh-nightly { margin: 0 0 10px 0; }
 </style>
+
+<p class="auh-nightly">
+<?php if ($auhAutoEnabled) { ?>
+    Nightly backup &amp; update is on: running containers are backed up every night between 03:00 and 06:00<?= $auhUpdateDays === [] ? ', with no update days' : ' and updated on ' . implode(', ', $auhUpdateDays); ?>.
+    <?= $auhBackupReady ? '' : '<b>Set a backup destination in Settings &gt; App Update Helper, or the nightly run fails.</b>'; ?>
+<?php } else { ?>
+    Nightly backup &amp; update is off (Settings &gt; App Update Helper).
+<?php } ?>
+    <span id="auh-nightly-job"></span>
+</p>
 
 <table class="version-table" id="app-versions-table">
     <thead>
@@ -173,7 +194,34 @@ function latestJobFor(name) {
 }
 
 function jobLabel(job) {
-    return {restore: 'Restore', backup: 'Backup', backup_update: 'Backup & update'}[job.mode] || 'Update';
+    return {restore: 'Restore', backup: 'Backup', backup_update: 'Backup & update', nightly: 'Nightly backup & update'}[job.mode] || 'Update';
+}
+
+// The nightly run is one job for all containers (container ''); its status shows above the table.
+function renderNightlyJob() {
+    let job = latestJobFor('');
+    if (!job) {
+        $("#auh-nightly-job").empty();
+        return;
+    }
+    let logLink = `<a href="#" class="auh-view-log" data-job="${escapeHtml(job.id)}">View log</a>`;
+    let when = new Date((job.finished || job.started || job.created) * 1000).toLocaleString();
+    let html = {
+        queued: `Nightly run queued · ${logLink}`,
+        running: `<span class="plugin-spinner"></span> Nightly run in progress · ${logLink}`,
+        done: `<span class="auh-job-done">&#10003;</span> Last nightly run: ${escapeHtml(when)} · ${logLink}`
+    }[job.status] || `<span class="auh-job-failed has-tooltip" data-tooltip="${escapeHtml(job.message)}">&#10007; Last nightly run had problems</span> (${escapeHtml(when)}) · ${logLink}`;
+    $("#auh-nightly-job").html(html);
+}
+
+// What the nightly run does with the update: install it (on the next update day), wait, or never.
+function autoNote(app) {
+    let auto = app.auto;
+    if (!auto) return "";
+    let text = auto.eligible ? "auto-update next update night"
+        : auto.wait > 0 ? `auto-update in ${auto.wait} day${auto.wait === 1 ? '' : 's'}`
+        : `no auto-update: ${auto.reason}`;
+    return `<span class="auh-auto-note">${escapeHtml(text)}</span>`;
 }
 
 function actionButton(name, mode, text, disabledReason) {
@@ -227,6 +275,7 @@ function renderAllActions() {
         $(this).html(renderActions($(this).attr('data-container')));
     });
     renderBulkButton();
+    renderNightlyJob();
 }
 
 // Update types "Backup & Update All" installs; Major and "Update Available" (which may be a major) are skipped.
@@ -335,7 +384,7 @@ function loadTable() {
                 let sameVersion = app.current_version === app.newest_version && app.current_version !== "Unknown";
                 let tooltipText =getVersionTooltip(app.current_version, app.newest_version, app.update_type);
 
-                let updateTypeText = app.update_type || '-';
+                let updateTypeText = app.update_type ? app.update_type + autoNote(app) : '-';
                 let updateTypeCell = tooltipText
                     ? `<td class="${statusClass} has-tooltip" data-tooltip="${escapeHtml(tooltipText)}">${updateTypeText}</td>`
                     : `<td class="${statusClass}">${updateTypeText}</td>`;
@@ -363,7 +412,7 @@ function updateLogTitle() {
     let job = auhJobs.find(j => j.id === auhLogJob);
     if (!job) return;
     let status = {queued: 'queued', running: 'running', done: 'finished', failed: 'failed'}[job.status] || job.status;
-    $("#auh-log-title").text(`${jobLabel(job)} of ${job.container} (${status})`);
+    $("#auh-log-title").text(job.container ? `${jobLabel(job)} of ${job.container} (${status})` : `${jobLabel(job)} (${status})`);
     $("#auh-log-hint").toggle(isJobActive(job));
 }
 

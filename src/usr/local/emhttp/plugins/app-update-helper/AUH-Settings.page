@@ -9,6 +9,12 @@ require_once '/usr/local/emhttp/plugins/app-update-helper/include/common.php';
 $auhConfig = auhLoadConfig();
 $auhValue  = fn (string $key): string => htmlspecialchars($auhConfig[$key] ?? '', ENT_QUOTES);
 $auhSelect = fn (string $key, string $option): string => ($auhConfig[$key] ?? '') === $option ? ' selected' : '';
+
+$auhUpdateDays = auhConfigList($auhConfig['auto_update_days'] ?? '');
+$auhExcluded   = auhConfigList($auhConfig['auto_exclude'] ?? '');
+$auhNames      = shell_exec("docker ps -a --format '{{.Names}}' 2>/dev/null");
+$auhContainers = array_unique(array_merge(auhConfigList(str_replace("\n", ',', is_string($auhNames) ? $auhNames : '')), $auhExcluded));
+sort($auhContainers);
 ?>
 <form method="POST" action="/update.php" target="progressFrame">
     <input type="hidden" name="#file" value="app-update-helper/app-update-helper.cfg">
@@ -72,6 +78,61 @@ $auhSelect = fn (string $key, string $option): string => ($auhConfig[$key] ?? ''
         <p>Comma-separated. Only a container's host paths inside one of these directories are backed up; media shares and other mappings are skipped.</p>
     </blockquote>
 
+    <div class="title"><span class="left">Automatic backup &amp; update</span></div>
+
+    <dl>
+        <dt>Nightly backup &amp; update:</dt>
+        <dd>
+            <select name="auto_enabled">
+                <option value="no"<?= $auhSelect('auto_enabled', 'no'); ?>>Off</option>
+                <option value="yes"<?= $auhSelect('auto_enabled', 'yes'); ?>>On</option>
+            </select>
+        </dd>
+    </dl>
+    <blockquote class="inline_help">
+        <p>Every night, at a random time between 03:00 and 06:00 (so the apps' own scheduled tasks get their turn too), every running container with appdata is backed up. All of them are stopped first, last one in the start order first, then each is backed up and, on an update day, updated, and finally they are started again in start order, with the waits set in the Docker tab. Containers that were not running are left alone. Needs a backup destination above; a container is not updated if its backup fails.</p>
+    </blockquote>
+
+    <dl>
+        <dt>Update days:</dt>
+        <dd>
+            <input type="hidden" name="auto_update_days" id="auh-update-days" value="<?= $auhValue('auto_update_days'); ?>">
+            <?php foreach (['1' => 'Mon', '2' => 'Tue', '3' => 'Wed', '4' => 'Thu', '5' => 'Fri', '6' => 'Sat', '0' => 'Sun'] as $auhDay => $auhDayName) { ?>
+                <label style="margin-right:10px"><input type="checkbox" class="auh-update-day" value="<?= $auhDay; ?>"<?= in_array((string)$auhDay, $auhUpdateDays, true) ? ' checked' : ''; ?>> <?= $auhDayName; ?></label>
+            <?php } ?>
+        </dd>
+    </dl>
+    <blockquote class="inline_help">
+        <p>Days on whose early morning (03:00&ndash;06:00) updates are installed; untick the days you need the apps to just work. Backups run every night.</p>
+    </blockquote>
+
+    <dl>
+        <dt>Minimum days since release:</dt>
+        <dd>
+            Build <input type="number" min="0" name="auto_min_days_build" value="<?= $auhValue('auto_min_days_build'); ?>" style="width:60px">
+            Patch <input type="number" min="0" name="auto_min_days_patch" value="<?= $auhValue('auto_min_days_patch'); ?>" style="width:60px">
+            Minor <input type="number" min="0" name="auto_min_days_minor" value="<?= $auhValue('auto_min_days_minor'); ?>" style="width:60px">
+        </dd>
+    </dl>
+    <blockquote class="inline_help">
+        <p>An update is only installed automatically once its newest version was released (the Released column on the Docker tab) at least this many days ago. Waiting keeps a malicious or broken release away long enough to be found and pulled, and picks up the fixes that often follow a new version. Major updates, and updates whose versions can't be compared, are never installed automatically.</p>
+    </blockquote>
+
+    <dl>
+        <dt>Excluded containers:</dt>
+        <dd>
+            <input type="hidden" name="auto_exclude" id="auh-exclude" value="<?= $auhValue('auto_exclude'); ?>">
+            <select id="auh-exclude-list" multiple size="<?= min(10, max(3, count($auhContainers))); ?>" style="width:400px">
+                <?php foreach ($auhContainers as $auhName) { ?>
+                    <option value="<?= htmlspecialchars($auhName, ENT_QUOTES); ?>"<?= in_array($auhName, $auhExcluded, true) ? ' selected' : ''; ?>><?= htmlspecialchars($auhName, ENT_QUOTES); ?></option>
+                <?php } ?>
+            </select>
+        </dd>
+    </dl>
+    <blockquote class="inline_help">
+        <p>The nightly run leaves these containers alone: they are not stopped, backed up or updated. Ctrl-click to select several.</p>
+    </blockquote>
+
     <dl>
         <dt>&nbsp;</dt>
         <dd>
@@ -85,5 +146,11 @@ $auhSelect = fn (string $key, string $option): string => ($auhConfig[$key] ?? ''
 <script>
     $(function () {
         $('.ftAttach').fileTreeAttach();
+
+        // The day checkboxes and the container list have no name: their values are saved as one comma-separated field
+        $('#auh-update-days').closest('form').on('submit', function () {
+            $('#auh-update-days').val($('.auh-update-day:checked').map(function () { return this.value; }).get().join(','));
+            $('#auh-exclude').val(($('#auh-exclude-list').val() || []).join(','));
+        });
     });
 </script>

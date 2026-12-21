@@ -37,6 +37,10 @@ upgradepkg --install-new /boot/config/plugins/{{ name }}/{{ package_name }}-{{ e
 # cleanup old versions
 rm -f $(ls /boot/config/plugins/{{ name }}/{{ package_name }}-*.txz 2>/dev/null | grep -v '{{ env['PLUGIN_VERSION'] }}')
 
+# Nightly backup & update: starts at 03:00 and does nothing unless it is enabled in Settings
+echo '0 3 * * * /usr/bin/php -q /usr/local/emhttp/plugins/{{ name }}/scripts/nightly.php > /dev/null 2>&1' > /boot/config/plugins/{{ name }}/{{ name }}.cron
+/usr/local/sbin/update_cron
+
 echo ""
 echo "----------------------------------------------------"
 echo " {{ name }} has been installed."
@@ -58,6 +62,7 @@ removepkg {{ package_name }}
 rm -rf /usr/local/emhttp/plugins/{{ name }}
 rm -rf /boot/config/plugins/{{ name }}
 rm -rf /tmp/{{ name }}
+/usr/local/sbin/update_cron
 ]]>
 </INLINE>
 </FILE>

@@ -2,19 +2,24 @@
 
 // Shared helpers for the page files, api.php, jobs.php and scripts/worker.php.
 
-const AUH_PLUGIN         = 'app-update-helper';
-const AUH_PLUGIN_DIR     = '/usr/local/emhttp/plugins/app-update-helper';
-const AUH_CONFIG_FILE    = '/boot/config/plugins/app-update-helper/app-update-helper.cfg';
-const AUH_STATE_DIR      = '/tmp/app-update-helper';
-const AUH_JOBS_FILE      = AUH_STATE_DIR . '/jobs.json';
-const AUH_JOBS_LOCK      = AUH_STATE_DIR . '/jobs.lock';
-const AUH_WORKER_LOCK    = AUH_STATE_DIR . '/worker.lock';
-const AUH_LOG_DIR        = AUH_STATE_DIR . '/logs';
-const AUH_TEMPLATES_DIR  = '/boot/config/plugins/dockerMan/templates-user';
-const AUH_USER_PREFS     = '/boot/config/plugins/dockerMan/userprefs.cfg';
-const AUH_AUTOSTART_FILE = '/var/lib/docker/unraid-autostart';
-const AUH_MAX_FINISHED   = 20;
-const AUH_MODES          = ['update', 'backup_update', 'backup', 'restore'];
+const AUH_PLUGIN       = 'app-update-helper';
+const AUH_PLUGIN_DIR   = '/usr/local/emhttp/plugins/app-update-helper';
+const AUH_CONFIG_FILE  = '/boot/config/plugins/app-update-helper/app-update-helper.cfg';
+const AUH_STATE_DIR    = '/tmp/app-update-helper';
+const AUH_JOBS_FILE    = AUH_STATE_DIR . '/jobs.json';
+const AUH_JOBS_LOCK    = AUH_STATE_DIR . '/jobs.lock';
+const AUH_WORKER_LOCK  = AUH_STATE_DIR . '/worker.lock';
+const AUH_NIGHTLY_LOCK = AUH_STATE_DIR . '/nightly.lock';
+// Containers a nightly run stopped, until it started them again; left behind when its worker died
+const AUH_NIGHTLY_STOPPED = AUH_STATE_DIR . '/nightly-stopped.json';
+const AUH_LOG_DIR         = AUH_STATE_DIR . '/logs';
+const AUH_TEMPLATES_DIR   = '/boot/config/plugins/dockerMan/templates-user';
+const AUH_USER_PREFS      = '/boot/config/plugins/dockerMan/userprefs.cfg';
+const AUH_AUTOSTART_FILE  = '/var/lib/docker/unraid-autostart';
+const AUH_MAX_FINISHED    = 20;
+const AUH_MODES           = ['update', 'backup_update', 'backup', 'restore'];
+// The nightly run is one job for all containers (container ''), queued by scripts/nightly.php, never by jobs.php.
+const AUH_MODE_NIGHTLY   = 'nightly';
 const AUH_STATUS_QUEUED  = 'queued';
 const AUH_STATUS_RUNNING = 'running';
 const AUH_STATUS_DONE    = 'done';
@@ -223,6 +228,27 @@ function auhContainerOrder(): array
         }
     }
     return array_flip(array_unique($names));
+}
+
+/**
+ * The wait after starting each container, in seconds, as set in Unraid's Docker tab (the autostart file holds it
+ * after the name). Containers without a wait aren't listed.
+ *
+ * @return array<string, int> container name => seconds
+ */
+function auhStartWaits(): array
+{
+    $waits = [];
+    if ( ! is_file(AUH_AUTOSTART_FILE)) {
+        return $waits;
+    }
+    foreach (file(AUH_AUTOSTART_FILE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+        $parts = preg_split('/\s+/', trim($line)) ?: [];
+        if (isset($parts[0], $parts[1]) && ctype_digit($parts[1]) && (int)$parts[1] > 0) {
+            $waits[$parts[0]] = (int)$parts[1];
+        }
+    }
+    return $waits;
 }
 
 function auhEnsureStateDir(): void

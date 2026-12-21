@@ -9,6 +9,7 @@ parameters:
     # Page files require this via its absolute Unraid path, which PHPStan can't resolve
     - src/usr/local/emhttp/plugins/app-update-helper/include/common.php
   typeAliases:
+    VersionRow: 'array{name: string, image: string, current_version: string, newest_version: string, update_type: string, release_notes: string, released: string, released_days: int|null, remote_digest: string, running: bool, managed: bool, update_note: string}'
     Job: 'array{id: string, container: string, mode: string, archive: string, status: string, created: int, started: int, finished: int, message: string}'
   excludePaths:
     - */vendor/*

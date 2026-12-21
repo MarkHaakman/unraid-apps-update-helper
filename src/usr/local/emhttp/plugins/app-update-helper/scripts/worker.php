@@ -1,11 +1,12 @@
 <?php
 
-// Background worker: runs queued update / backup & update / backup / restore jobs one at a time.
-// Started (detached) by jobs.php; exits when the queue is empty. A second
+// Background worker: runs queued update / backup & update / backup / restore jobs and the nightly run one at a time.
+// Started (detached) by jobs.php and scripts/nightly.php; exits when the queue is empty. A second
 // instance exits immediately because it can't acquire the worker lock.
 
 require_once __DIR__ . '/../include/common.php';
 require_once __DIR__ . '/../include/handlers.php';
+require_once __DIR__ . '/../include/versions.php';
 require_once '/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php';
 
 const AUH_UPDATE_SCRIPT = '/usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container';
@@ -680,6 +681,210 @@ function auhProcessJob(array $job, array $config): void
 }
 
 /**
+ * The nightly run: backs up every running container with appdata and, on an update day, updates those whose update
+ * waited long enough (auhAutoUpdateStatus()). All of them are stopped first, in reverse start order, so nothing runs
+ * while the backups are made; then each is backed up and updated in start order, and finally they are started again
+ * in start order, with the waits set in the Docker tab. Containers that weren't running are left alone.
+ *
+ * @param Job $job
+ * @param array<string, string> $config
+ */
+function auhProcessNightly(array $job, array $config): void
+{
+    $logFile  = auhJobLogPath($job['id']);
+    $label    = 'Nightly backup & update';
+    $failed   = [];
+    $updated  = [];
+    $skipped  = [];
+    $backedUp = 0;
+    $stopped  = [];
+
+    // A fatal error skips the start loop below; this starts the stopped containers anyway. Does nothing once the
+    // run removed its list of stopped containers.
+    register_shutdown_function(function () use ($logFile): void {
+        auhRecoverNightly($logFile);
+    });
+
+    auhLog($logFile, "{$label} started.");
+    try {
+        if ( ! auhBackupDestinationValid($config)) {
+            throw new AuhJobFailed('Backup destination is not configured, missing or not writable.');
+        }
+        $updateDay = auhIsUpdateDay($config, time());
+        auhLog($logFile, $updateDay ? 'Today is an update day.' : 'Today is not an update day (see Settings): backups only.', false);
+
+        // What to do with each container, in start order; decided on versions looked up now, not on the cache
+        $excluded = auhConfigList($config['auto_exclude'] ?? '');
+        $roots    = auhConfigList($config['appdata_roots'] ?? '');
+        $plan     = [];
+        foreach (auhVersionRows(true) as $row) {
+            $name = $row['name'];
+            $info = auhInspectContainer($name);
+            if (in_array($name, $excluded, true) || ! $row['running'] || $info === null) {
+                $why = in_array($name, $excluded, true) ? 'excluded in Settings' : 'not running';
+                auhLog($logFile, "Skipping {$name}: {$why}.", false);
+                continue;
+            }
+
+            $update = false;
+            if ($updateDay && $row['update_type'] !== '') {
+                $auto    = auhAutoUpdateStatus($row, $config);
+                $update  = $auto['eligible'];
+                $version = "{$row['current_version']} -> {$row['newest_version']} ({$row['update_type']})";
+                auhLog($logFile, match (true) {
+                    $update           => "{$name}: {$version} will be updated.",
+                    $auto['wait'] > 0 => "{$name}: {$version} is updated after {$auto['wait']} more day(s).",
+                    default           => "{$name}: {$version} is not updated automatically: {$auto['reason']}.",
+                }, false);
+            }
+            $backup = auhAppdataVolumes($info, $roots) !== [];
+            if ( ! $backup && ! $update) {
+                auhLog($logFile, "Skipping {$name}: no appdata to back up and no update.", false);
+                continue;
+            }
+            $plan[$name] = ['info' => $info, 'row' => $row, 'backup' => $backup, 'update' => $update];
+        }
+
+        // Stop them all first, last one started first, like Unraid's Stop All. The list of them is saved first, so they
+        // are started again even if this worker dies (auhRecoverNightly()).
+        if ($plan !== [] && file_put_contents(AUH_NIGHTLY_STOPPED, json_encode(array_map('strval', array_keys($plan)))) === false) {
+            throw new AuhJobFailed('Cannot write ' . AUH_NIGHTLY_STOPPED . '; no container was stopped.');
+        }
+        foreach (array_reverse(array_keys($plan)) as $name) {
+            auhLog($logFile, "Stopping {$name}...");
+            $stopped[] = $name;
+            if (auhDockerControl('stop', $name, $logFile) !== null) {
+                $failed[$name] = 'Failed to stop; not backed up or updated.';
+            }
+        }
+        $stopped = array_reverse($stopped);
+
+        foreach ($plan as $name => $item) {
+            if (isset($failed[$name])) {
+                continue;
+            }
+            $handler = auhHandlerFor($item['info']);
+            auhLog($logFile, "--- {$name}" . ($handler->label() === '' ? '' : " (using the {$handler->label()} handling)"), false);
+            try {
+                if ($item['backup']) {
+                    auhBackup($name, $config, $logFile, $handler);
+                    $backedUp++;
+                }
+                // update_container pulls whatever the tag points to now, which after hours of backups may be a newer
+                // release than the one approved above (even a major one): then wait for the next night.
+                if ($item['update'] && auhRemoteDigest($item['row']['image']) !== $item['row']['remote_digest']) {
+                    $item['update'] = false;
+                    $skipped[]      = $name;
+                    auhLog($logFile, "{$name}: the image changed in the registry since it was checked (or could not be checked again); not updating it tonight.");
+                }
+                if ($item['update']) {
+                    $handler->beforeUpdate($name, $logFile);
+                    try {
+                        auhUpdate($name, $logFile);
+                    } catch (Throwable $e) {
+                        $handler->updateFailed($name, $logFile);
+                        throw $e;
+                    }
+                    $updated[] = "{$name} ({$item['row']['current_version']} -> {$item['row']['newest_version']})";
+                }
+            } catch (Throwable $e) {
+                $failed[$name] = $e->getMessage() . ($item['update'] ? ' Not updated.' : '');
+                auhLog($logFile, "ERROR: {$name}: {$e->getMessage()}");
+            }
+            if ($handler->notice() !== '') {
+                auhNotify("{$label}: {$name}", $handler->notice());
+            }
+        }
+    } catch (Throwable $e) {
+        $failed[''] = $e->getMessage();
+        auhLog($logFile, "ERROR: {$e->getMessage()}");
+    }
+
+    // Start what was stopped, in start order, waiting after each container as Unraid does at boot
+    $waits = auhStartWaits();
+    foreach ($stopped as $index => $name) {
+        if (auhInspectContainer($name) === null) {
+            $failed[$name] = trim(($failed[$name] ?? '') . ' The container no longer exists; re-add it from its template.');
+            continue;
+        }
+        if (auhIsRunning($name)) {
+            continue;
+        }
+        auhLog($logFile, "Starting {$name}...");
+        if (auhDockerControl('start', $name, $logFile) !== null) {
+            $failed[$name] = trim(($failed[$name] ?? '') . ' Failed to start.');
+            continue;
+        }
+        if (($waits[$name] ?? 0) > 0 && $index < count($stopped) - 1) {
+            auhLog($logFile, "Waiting {$waits[$name]} seconds...", false);
+            sleep($waits[$name]);
+        }
+    }
+    @unlink(AUH_NIGHTLY_STOPPED);
+
+    $summary = "Backed up {$backedUp} container(s).";
+    if ($updated !== []) {
+        $summary .= ' Updated: ' . implode(', ', $updated) . '.';
+    }
+    if ($skipped !== []) {
+        $summary .= ' Changed in the registry since checked, so updated another night: ' . implode(', ', $skipped) . '.';
+    }
+    if ($failed !== []) {
+        $problems = [];
+        foreach ($failed as $name => $message) {
+            $problems[] = $name === '' ? $message : "{$name}: {$message}";
+        }
+        $summary .= ' Problems: ' . implode(' ', $problems);
+    }
+    auhLog($logFile, $summary);
+
+    // Only report what needs attention: updates and problems, not a quiet night of backups
+    if ($failed !== []) {
+        auhNotify("{$label} had problems", $summary);
+    } elseif ($updated !== []) {
+        auhNotify($label, $summary, 'normal');
+    }
+    auhLog($logFile, "{$label} finished.");
+    auhFinishJob($job['id'], $failed === [] ? AUH_STATUS_DONE : AUH_STATUS_FAILED, $summary);
+}
+
+/**
+ * Starts the containers a nightly run stopped and never started again because its worker died (a fatal error, or
+ * killed), in start order, and raises an alert. Does nothing when no nightly run left its list of stopped containers.
+ */
+function auhRecoverNightly(string $logFile): void
+{
+    $raw = is_file(AUH_NIGHTLY_STOPPED) ? file_get_contents(AUH_NIGHTLY_STOPPED) : false;
+    if ($raw === false) {
+        return;
+    }
+    $names    = json_decode($raw, true);
+    $started  = [];
+    $problems = [];
+    auhLog($logFile, 'The nightly run was interrupted; starting the containers it stopped...');
+    foreach (is_array($names) ? $names : [] as $name) {
+        if ( ! is_string($name)) {
+            continue;
+        }
+        if (auhInspectContainer($name) === null) {
+            $problems[] = "{$name} no longer exists; re-add it from its template.";
+        } elseif ( ! auhIsRunning($name)) {
+            if (auhDockerControl('start', $name, $logFile) === null) {
+                $started[] = $name;
+            } else {
+                $problems[] = "{$name} failed to start.";
+            }
+        }
+    }
+    @unlink(AUH_NIGHTLY_STOPPED);
+
+    $message = 'The nightly run stopped before it was done. ' . ($started === [] ? 'No container needed starting.' : 'Started again: ' . implode(', ', $started) . '.');
+    $message = trim($message . ' ' . implode(' ', $problems));
+    auhLog($logFile, $message);
+    auhNotify('Nightly backup & update was interrupted', $message);
+}
+
+/**
  * Tries to become the single worker. Retries for ~2s because auhWorkerRunning()
  * briefly holds the same lock to probe it; a real worker holds it far longer.
  *
@@ -711,9 +916,14 @@ while (true) {
         exit(0);
     }
 
+    auhRecoverNightly(AUH_LOG_DIR . '/recovery.log');
     auhFailInterruptedJobs();
     while (($job = auhClaimNextJob()) !== null) {
-        auhProcessJob($job, auhLoadConfig());
+        if ($job['mode'] === AUH_MODE_NIGHTLY) {
+            auhProcessNightly($job, auhLoadConfig());
+        } else {
+            auhProcessJob($job, auhLoadConfig());
+        }
     }
 
     flock($lock, LOCK_UN);
