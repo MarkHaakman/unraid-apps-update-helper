@@ -48,6 +48,8 @@ $auhBackupReady = auhBackupDestinationValid(auhLoadConfig());
     .auh-modal pre { height: 50vh; overflow: auto; background: #000; color: #ddd; padding: 10px; margin: 0 0 10px 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
     .auh-modal .auh-modal-footer { text-align: right; }
     .auh-modal .auh-modal-hint { margin-right: 1em; opacity: 0.7; }
+    .auh-bulk { margin-top: 12px; }
+    .auh-bulk-list { text-align: left; max-height: 40vh; overflow: auto; margin: 0 0 8px 0; padding-left: 20px; }
 </style>
 
 <table class="version-table" id="app-versions-table">
@@ -69,6 +71,8 @@ $auhBackupReady = auhBackupDestinationValid(auhLoadConfig());
     </tbody>
 </table>
 
+<div class="auh-bulk" id="auh-bulk"></div>
+
 <div class="auh-modal-overlay" id="auh-log-overlay">
     <div class="auh-modal">
         <h3 id="auh-log-title"></h3>
@@ -86,6 +90,7 @@ const AUH_CSRF_TOKEN = <?= json_encode(auhCsrfToken()); ?>;
 const AUH_BACKUP_READY = <?= $auhBackupReady ? 'true' : 'false'; ?>;
 
 let auhApps = {};          // container name -> row data from api.php
+let auhOrder = [];         // container names in table (= start) order
 let auhJobs = [];          // job list from jobs.php, oldest first
 let auhFinishedIds = null; // ids of finished jobs seen in the previous poll
 let auhPollTimer = null;
@@ -217,17 +222,110 @@ function renderAllActions() {
     $("#app-versions-body td.auh-actions").each(function() {
         $(this).html(renderActions($(this).attr('data-container')));
     });
+    renderBulkButton();
+}
+
+// Update types "Backup & Update All" installs; Major and "Update Available" (which may be a major) are skipped.
+const AUH_BULK_TYPES = ['Minor', 'Patch', 'Build'];
+
+// Containers with an update, in start order, split into those "Backup & Update All" updates and those it skips.
+function bulkPlan() {
+    let plan = {update: [], skipped: []};
+    auhOrder.forEach(function(name) {
+        let app = auhApps[name];
+        if (!app || !app.update_type) return;
+        let job = latestJobFor(name);
+        let reason = "";
+        if (!app.managed) {
+            reason = "not managed by Unraid Docker templates";
+        } else if (job && isJobActive(job)) {
+            reason = "already queued or running";
+        } else if (app.update_type === 'Major') {
+            reason = "major update";
+        } else if (!AUH_BULK_TYPES.includes(app.update_type)) {
+            reason = "versions can't be compared";
+        }
+        (reason ? plan.skipped : plan.update).push({app: app, reason: reason});
+    });
+    return plan;
+}
+
+function renderBulkButton() {
+    let plan = bulkPlan();
+    if (plan.update.length === 0) {
+        $("#auh-bulk").empty();
+        return;
+    }
+    let exceptMajor = plan.skipped.some(s => s.reason === "major update") ? " (except Major)" : "";
+    let button = `<input type="button" id="auh-update-all" value="Backup &amp; Update All${exceptMajor}"${AUH_BACKUP_READY ? '' : ' disabled'}>`;
+    $("#auh-bulk").html(AUH_BACKUP_READY ? button
+        : `<span class="has-tooltip" data-tooltip="Set a backup destination in Settings &gt; App Update Helper first">${button}</span>`);
+}
+
+function versionLine(app) {
+    return `<b>${escapeHtml(app.name)}</b>: ${escapeHtml(app.current_version)} &rarr; ${escapeHtml(app.newest_version)} (${escapeHtml(app.update_type)})`;
+}
+
+function confirmUpdateAll() {
+    let plan = bulkPlan();
+    if (plan.update.length === 0) return;
+    let text = "These containers are backed up and updated one by one, in start order:" +
+        `<ul class="auh-bulk-list">${plan.update.map(u => `<li>${versionLine(u.app)}</li>`).join("")}</ul>`;
+    if (plan.skipped.length > 0) {
+        text += "Skipped:" +
+            `<ul class="auh-bulk-list">${plan.skipped.map(s => `<li>${versionLine(s.app)} &ndash; ${escapeHtml(s.reason)}</li>`).join("")}</ul>`;
+    }
+    text += "A container is not updated if its backup fails. Progress shows in the Actions column.";
+    swal({
+        title: "Backup & update all?",
+        text: text,
+        type: "warning",
+        html: true,
+        showCancelButton: true,
+        confirmButtonText: "Backup & Update All",
+        cancelButtonText: "Cancel"
+    }, function(confirmed) {
+        if (confirmed) {
+            enqueueAll(plan.update.map(u => u.app.name));
+        }
+    });
+}
+
+// Queues the jobs one request at a time, so the worker runs them in this order.
+function enqueueAll(names) {
+    let failures = [];
+    let chain = $.Deferred().resolve().promise();
+    names.forEach(function(name) {
+        chain = chain.then(function() {
+            return $.post(AUH_JOBS_URL, {csrf_token: AUH_CSRF_TOKEN, action: 'enqueue', container: name, mode: 'backup_update', archive: ''}, null, 'json')
+                .then(function(response) {
+                    auhJobs.push(response.job);
+                    renderAllActions();
+                    pollStatus();
+                }, function(jqXHR) {
+                    failures.push(`${escapeHtml(name)}: ${escapeHtml((jqXHR.responseJSON && jqXHR.responseJSON.error) || "Request failed")}`);
+                    return $.Deferred().resolve().promise(); // keep queueing the others
+                });
+        });
+    });
+    chain.then(function() {
+        if (failures.length > 0) {
+            swal({title: "Some jobs could not be started", text: failures.join("<br>"), type: "error", html: true});
+        }
+    });
 }
 
 function loadTable() {
     $.getJSON("/plugins/app-update-helper/api.php", function(data) {
         let html = "";
         auhApps = {};
+        auhOrder = [];
         if(!data || data.length === 0) {
             html = "<tr><td colspan='7' style='text-align:center;'>No containers found.</td></tr>";
         } else {
             data.forEach(function(app) {
                 auhApps[app.name] = app;
+                auhOrder.push(app.name);
                 let statusClass = app.update_type ? "status-" + app.update_type.toLowerCase() : "";
                 let releaseLink = app.release_notes ? `<a href="${escapeHtml(app.release_notes)}" target="_blank">View Notes</a>` : "N/A";
                 let sameVersion = app.current_version === app.newest_version && app.current_version !== "Unknown";
@@ -250,6 +348,7 @@ function loadTable() {
             });
         }
         $("#app-versions-body").html(html);
+        renderBulkButton();
     }).fail(function(jqXHR, textStatus, errorThrown) {
         console.error("Fetch error: ", textStatus, errorThrown);
         $("#app-versions-body").html("<tr><td colspan='7' style='text-align:center; color:red;'>Failed to fetch version data. Check console for details.</td></tr>");
@@ -432,6 +531,11 @@ $(function() {
                 enqueueJob(name, mode);
             }
         });
+    });
+
+    $(document).on('click', '#auh-update-all', function(e) {
+        e.stopPropagation();
+        confirmUpdateAll();
     });
 
     $(document).on('click', '.auh-restore', function(e) {
