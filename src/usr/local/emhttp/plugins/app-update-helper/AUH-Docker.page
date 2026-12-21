@@ -408,6 +408,12 @@ $(function() {
         let app = auhApps[name];
         if (!app) return;
 
+        // Patch and build updates are low-risk: start them without asking
+        if (app.update_type === 'Patch' || app.update_type === 'Build') {
+            enqueueJob(name, mode);
+            return;
+        }
+
         let backup = mode === 'backup_update';
         let text = `<b>${escapeHtml(name)}</b><br>${escapeHtml(app.current_version)} &rarr; ${escapeHtml(app.newest_version)} (${escapeHtml(app.update_type)})`;
         if (backup) {
