@@ -274,7 +274,7 @@ function confirmUpdateAll() {
     let plan = bulkPlan();
     if (plan.update.length === 0) return;
     let text = "These containers are backed up and updated one by one, in start order:" +
-        `<ul class="auh-bulk-list">${plan.update.map(u => `<li>${versionLine(u.app)}</li>`).join("")}</ul>`;
+        `<ul class="auh-bulk-list">${plan.update.map(u => `<li>${versionLine(u.app)}${u.app.update_note ? `<br><small>${escapeHtml(u.app.update_note)}</small>` : ""}</li>`).join("")}</ul>`;
     if (plan.skipped.length > 0) {
         text += "Skipped:" +
             `<ul class="auh-bulk-list">${plan.skipped.map(s => `<li>${versionLine(s.app)} &ndash; ${escapeHtml(s.reason)}</li>`).join("")}</ul>`;
@@ -511,8 +511,9 @@ $(function() {
         let app = auhApps[name];
         if (!app) return;
 
-        // A backup and patch or build updates are low-risk: start them without asking
-        if (mode === 'backup' || app.update_type === 'Patch' || app.update_type === 'Build') {
+        // A backup and patch or build updates are low-risk: start them without asking,
+        // unless the update does more than usual for this app (update_note)
+        if (mode === 'backup' || (!app.update_note && (app.update_type === 'Patch' || app.update_type === 'Build'))) {
             enqueueJob(name, mode);
             return;
         }
@@ -521,6 +522,9 @@ $(function() {
         let text = `<b>${escapeHtml(name)}</b><br>${escapeHtml(app.current_version)} &rarr; ${escapeHtml(app.newest_version)} (${escapeHtml(app.update_type)})`;
         if (backup) {
             text += "<br><br>The container's appdata will be backed up first. The update is skipped if the backup fails.";
+        }
+        if (app.update_note) {
+            text += `<br><br>${escapeHtml(app.update_note)}`;
         }
         swal({
             title: backup ? "Backup & update container?" : "Update container?",

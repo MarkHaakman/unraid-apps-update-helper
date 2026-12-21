@@ -5,6 +5,7 @@
 // instance exits immediately because it can't acquire the worker lock.
 
 require_once __DIR__ . '/../include/common.php';
+require_once __DIR__ . '/../include/handlers.php';
 require_once '/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php';
 
 const AUH_UPDATE_SCRIPT = '/usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container';
@@ -60,7 +61,10 @@ function auhIsRunning(string $name): bool
     return ($state['Running'] ?? false) === true;
 }
 
-function auhNotifyFailure(string $subject, string $description): void
+/**
+ * Raises an Unraid notification; $importance is alert, warning or normal.
+ */
+function auhNotify(string $subject, string $description, string $importance = 'alert'): void
 {
     if ( ! is_file(AUH_NOTIFY_SCRIPT)) {
         return;
@@ -69,7 +73,7 @@ function auhNotifyFailure(string $subject, string $description): void
         . ' -e ' . escapeshellarg('App Update Helper')
         . ' -s ' . escapeshellarg($subject)
         . ' -d ' . escapeshellarg($description)
-        . ' -i alert -l /Docker');
+        . ' -i ' . escapeshellarg($importance) . ' -l /Docker');
 }
 
 /**
@@ -163,7 +167,7 @@ function auhRemoveTree(string $path, string $logFile): bool
 /**
  * @param array<string, string> $config
  */
-function auhBackup(string $name, array $config, string $logFile): void
+function auhBackup(string $name, array $config, string $logFile, AuhContainerHandler $handler): void
 {
     if ( ! auhBackupDestinationValid($config)) {
         throw new AuhJobFailed('Backup destination is not configured, missing or not writable.');
@@ -198,9 +202,14 @@ function auhBackup(string $name, array $config, string $logFile): void
 
     // --ignore-case applies to the --exclude options after it, so */cache/* also skips Cache/
     $excludes = ' --ignore-case';
-    foreach (auhConfigList($config['backup_exclusions'] ?? '') as $pattern) {
-        $excludes .= ' --exclude=' . escapeshellarg($pattern);
+    if ($handler->useExclusions()) {
+        foreach (auhConfigList($config['backup_exclusions'] ?? '') as $pattern) {
+            $excludes .= ' --exclude=' . escapeshellarg($pattern);
+        }
+    } else {
+        auhLog($logFile, "Backup exclusions don't apply to {$handler->label()}: backing up everything.");
     }
+    $options = $handler->tarOptions() === '' ? '' : ' ' . $handler->tarOptions();
 
     if (($config['backup_stop_container'] ?? 'yes') === 'yes' && auhIsRunning($name)) {
         auhLog($logFile, "Stopping {$name} for a consistent backup...");
@@ -213,7 +222,7 @@ function auhBackup(string $name, array $config, string $logFile): void
     // Archive full paths relative to / (e.g. mnt/user/appdata/<name>/), so a
     // restore puts each folder back exactly where it came from.
     $members  = implode(' ', array_map(fn (string $v): string => escapeshellarg(auhArchivePath($v)), $volumes));
-    $command  = "tar -c {$flags}{$excludes} -f " . escapeshellarg($archive) . ' -C / ' . $members;
+    $command  = "tar -c {$flags}{$options}{$excludes} -f " . escapeshellarg($archive) . ' -C / ' . $members;
     $exitCode = auhRun($command, $logFile);
 
     // GNU tar exits 1 when files changed while being read; the archive is still complete.
@@ -289,23 +298,27 @@ function auhImageId(string $ref): string
 
 /**
  * Pulls an image through Unraid's DockerClient, logging its status and errors.
- * Returns the pulled image's ID, or '' when it isn't available afterwards.
+ * Returns the pulled image's ID, or '' when the pull reported an error (an image
+ * pulled earlier under the same tag would otherwise pass for the new one) or the
+ * image isn't available afterwards.
  */
 function auhPullImage(string $ref, string $logFile): string
 {
+    $failed = false;
     $client = new DockerClient();
-    $client->pullImage($ref, function ($line) use ($logFile): void {
+    $client->pullImage($ref, function ($line) use ($logFile, &$failed): void {
         $data = is_string($line) ? json_decode($line, true) : null;
         if ( ! is_array($data)) {
             return;
         }
         if (is_string($data['error'] ?? null)) {
+            $failed = true;
             auhLog($logFile, "ERROR: {$data['error']}", false);
         } elseif (is_string($data['status'] ?? null) && preg_match('/^(Digest|Status):/', $data['status']) === 1) {
             file_put_contents($logFile, "    {$data['status']}\n", FILE_APPEND);
         }
     });
-    return auhImageId($ref);
+    return $failed ? '' : auhImageId($ref);
 }
 
 /**
@@ -390,7 +403,7 @@ function auhUndoMoves(array $moved, array $created, string $logFile): string
  *
  * @param array<string, string> $config
  */
-function auhRestore(string $name, string $archiveName, array $config, string $logFile): void
+function auhRestore(string $name, string $archiveName, array $config, string $logFile, AuhContainerHandler $handler): void
 {
     $archive = auhResolveArchive($config, $name, $archiveName);
     if ($archive === null) {
@@ -485,7 +498,8 @@ function auhRestore(string $name, string $archiveName, array $config, string $lo
     // Extract only the members of the selected volumes, each at its full path.
     auhLog($logFile, "Extracting {$archiveName}...");
     $members = implode(' ', array_map('escapeshellarg', $volumes));
-    if (auhRun("tar -x {$extract} -f " . escapeshellarg($archive) . ' -C / ' . $members, $logFile) !== 0) {
+    $options = $handler->tarOptions() === '' ? '' : ' ' . $handler->tarOptions();
+    if (auhRun("tar -x {$extract}{$options} -f " . escapeshellarg($archive) . ' -C / ' . $members, $logFile) !== 0) {
         throw new AuhJobFailed('Extracting the backup failed. ' . auhUndoMoves($moved, $created, $logFile));
     }
 
@@ -609,20 +623,30 @@ function auhProcessJob(array $job, array $config): void
 
     auhLog($logFile, "{$label} of {$name} started.");
     $wasRunning = auhIsRunning($name);
+    $handler    = auhHandlerFor(auhInspectContainer($name) ?? []);
+    if ($handler->label() !== '') {
+        auhLog($logFile, "Using the {$handler->label()} handling.");
+    }
 
     try {
         if ($job['mode'] !== 'backup' && ! auhHasUserTemplate($name)) {
             throw new AuhJobFailed("{$name} has no Unraid Docker template (my-{$name}.xml); cannot update.");
         }
         if ($job['mode'] === 'backup') {
-            auhBackup($name, $config, $logFile);
+            auhBackup($name, $config, $logFile, $handler);
         } elseif ($job['mode'] === 'restore') {
-            auhRestore($name, $job['archive'], $config, $logFile);
+            auhRestore($name, $job['archive'], $config, $logFile, $handler);
         } else {
             if ($job['mode'] === 'backup_update') {
-                auhBackup($name, $config, $logFile);
+                auhBackup($name, $config, $logFile, $handler);
             }
-            auhUpdate($name, $logFile);
+            $handler->beforeUpdate($name, $logFile);
+            try {
+                auhUpdate($name, $logFile);
+            } catch (Throwable $e) {
+                $handler->updateFailed($name, $logFile);
+                throw $e;
+            }
         }
         $status  = AUH_STATUS_DONE;
         $message = '';
@@ -644,8 +668,13 @@ function auhProcessJob(array $job, array $config): void
 
     if ($status === AUH_STATUS_DONE) {
         auhLog($logFile, "{$label} of {$name} finished successfully.");
+        if ($handler->notice() !== '') {
+            auhNotify("{$label} of {$name}", $handler->notice());
+        }
     } else {
-        auhNotifyFailure("{$label} of {$name} failed", $message);
+        // A failed job can still have changed something the handler reports, e.g. a patched config.
+        $message = trim("{$message} {$handler->notice()}");
+        auhNotify("{$label} of {$name} failed", $message);
     }
     auhFinishJob($job['id'], $status, $message);
 }

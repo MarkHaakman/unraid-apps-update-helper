@@ -9,6 +9,9 @@ Backup & Update All does this for every container with a minor, patch or build u
 Backup archives a container's appdata on its own, without updating it.
 Restore brings a backup back: the appdata is replaced (the current folders are kept with a .pre-restore suffix) and
 the container is recreated with the image it ran when the backup was made, pulled again by its registry digest.
+Some apps get their own handling. For OpenCloud, backups keep its extended attributes, and before an update the new
+version checks the config: changes it needs are applied to opencloud.yaml automatically and raise an alert, and the
+update is skipped if they don't apply.
 
 
 ## Installation

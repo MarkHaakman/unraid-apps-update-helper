@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/include/common.php';
+require_once __DIR__ . '/include/handlers.php';
 
 header('Content-Type: application/json');
 
@@ -523,6 +524,7 @@ foreach ($containers as $c) {
         'release_notes'   => $release_notes,
         'released'        => $released,
         'managed'         => auhHasUserTemplate($name),
+        'update_note'     => auhHandlerFor($c)->updateNote(),
     ];
 }
 
