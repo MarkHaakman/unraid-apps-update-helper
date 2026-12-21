@@ -173,8 +173,7 @@ function latestJobFor(name) {
 }
 
 function jobLabel(job) {
-    if (job.mode === 'restore') return 'Restore';
-    return job.mode === 'backup_update' ? 'Backup & update' : 'Update';
+    return {restore: 'Restore', backup: 'Backup', backup_update: 'Backup & update'}[job.mode] || 'Update';
 }
 
 function actionButton(name, mode, text, disabledReason) {
@@ -187,13 +186,18 @@ function renderActions(name) {
     let job = latestJobFor(name);
     let active = job && isJobActive(job);
     let html = "";
+    let busy = active ? "A job for this container is already queued or running" : "";
+    let noDestination = AUH_BACKUP_READY ? "" : "Set a backup destination in Settings > App Update Helper first";
 
     if (app && app.update_type) {
         let notManaged = app.managed ? "" : "Not managed by Unraid Docker templates";
-        let busy = active ? "A job for this container is already queued or running" : "";
         html += actionButton(name, 'update', 'Update', notManaged || busy);
-        html += actionButton(name, 'backup_update', 'Backup &amp; Update',
-            notManaged || busy || (AUH_BACKUP_READY ? "" : "Set a backup destination in Settings > App Update Helper first"));
+        html += actionButton(name, 'backup_update', 'Backup &amp; Update', notManaged || busy || noDestination);
+    }
+
+    // A backup only needs the container's mounts, so it's offered for unmanaged containers too
+    if (app) {
+        html += actionButton(name, 'backup', 'Backup', busy || noDestination);
     }
 
     if (app && app.managed) {
@@ -507,8 +511,8 @@ $(function() {
         let app = auhApps[name];
         if (!app) return;
 
-        // Patch and build updates are low-risk: start them without asking
-        if (app.update_type === 'Patch' || app.update_type === 'Build') {
+        // A backup and patch or build updates are low-risk: start them without asking
+        if (mode === 'backup' || app.update_type === 'Patch' || app.update_type === 'Build') {
             enqueueJob(name, mode);
             return;
         }

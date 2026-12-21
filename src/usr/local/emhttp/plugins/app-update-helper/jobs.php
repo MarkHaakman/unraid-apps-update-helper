@@ -1,7 +1,7 @@
 <?php
 
 // Job endpoint for the Docker tab page.
-//   POST action=enqueue container=<name> mode=update|backup_update|restore [archive=<file>] (+ csrf_token)
+//   POST action=enqueue container=<name> mode=update|backup_update|backup|restore [archive=<file>] (+ csrf_token)
 //   GET  action=backups container=<name>                  -> backups of the container
 //   GET  action=status [job=<id> offset=<bytes>]   -> job list and log tail
 
@@ -41,10 +41,11 @@ if ($action === 'enqueue') {
     if ( ! preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/', $container) || auhInspectContainer($container) === null) {
         auhRespond(['error' => 'Unknown container'], 400);
     }
-    if ( ! auhHasUserTemplate($container)) {
+    // A backup only needs the container's mounts; updating and restoring go through its template
+    if ($mode !== 'backup' && ! auhHasUserTemplate($container)) {
         auhRespond(['error' => 'Not managed by Unraid Docker templates'], 400);
     }
-    if ($mode === 'backup_update' && ! auhBackupDestinationValid(auhLoadConfig())) {
+    if (in_array($mode, ['backup', 'backup_update'], true) && ! auhBackupDestinationValid(auhLoadConfig())) {
         auhRespond(['error' => 'Backup destination is not configured, missing or not writable'], 400);
     }
 

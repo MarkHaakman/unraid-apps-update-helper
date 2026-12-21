@@ -1,6 +1,6 @@
 <?php
 
-// Background worker: runs queued update / backup & update jobs one at a time.
+// Background worker: runs queued update / backup & update / backup / restore jobs one at a time.
 // Started (detached) by jobs.php; exits when the queue is empty. A second
 // instance exits immediately because it can't acquire the worker lock.
 
@@ -601,6 +601,7 @@ function auhProcessJob(array $job, array $config): void
     $name    = $job['container'];
     $logFile = auhJobLogPath($job['id']);
     $label   = match ($job['mode']) {
+        'backup'        => 'Backup',
         'backup_update' => 'Backup & update',
         'restore'       => 'Restore',
         default         => 'Update',
@@ -610,10 +611,12 @@ function auhProcessJob(array $job, array $config): void
     $wasRunning = auhIsRunning($name);
 
     try {
-        if ( ! auhHasUserTemplate($name)) {
+        if ($job['mode'] !== 'backup' && ! auhHasUserTemplate($name)) {
             throw new AuhJobFailed("{$name} has no Unraid Docker template (my-{$name}.xml); cannot update.");
         }
-        if ($job['mode'] === 'restore') {
+        if ($job['mode'] === 'backup') {
+            auhBackup($name, $config, $logFile);
+        } elseif ($job['mode'] === 'restore') {
             auhRestore($name, $job['archive'], $config, $logFile);
         } else {
             if ($job['mode'] === 'backup_update') {
@@ -629,8 +632,8 @@ function auhProcessJob(array $job, array $config): void
         auhLog($logFile, "ERROR: {$message}");
     }
 
-    // update_container only restarts containers that were running when it was
-    // called, so restart one we stopped for the backup (or that a failure left down).
+    // update_container only restarts containers that were running when it was called, so restart one we
+    // stopped for the backup (a backup-only job always ends here) or that a failure left down.
     if ($wasRunning && ! auhIsRunning($name) && auhInspectContainer($name) !== null) {
         auhLog($logFile, "Starting {$name}...");
         if (auhDockerControl('start', $name, $logFile) !== null) {

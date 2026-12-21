@@ -7,5 +7,6 @@ A table compares each container's installed version with the newest one in its r
 Major, Minor, Patch or Build. When an update is available, use Update to install it right away, or Backup & Update to
 first stop the container and archive its appdata. The backup destination is configured under Settings > App Update Helper.
 Backup & Update All does this for every container with a minor, patch or build update, one by one in start order.
+Backup archives a container's appdata on its own, without updating it.
 Restore brings a backup back: the appdata is replaced (the current folders are kept with a .pre-restore suffix) and
 the container is recreated with the image it ran when the backup was made, pulled again by its registry digest.
