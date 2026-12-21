@@ -19,5 +19,8 @@ the container is recreated with the image it ran when the backup was made, pulle
 
 Unraid's plugin manager will periodically check this same URL for updates, so there's no need to reinstall for future releases.
 
+## AI disclosure
+This project is written entirely by AI (Claude, by Anthropic). The code has not been entirely reviewed by a human.
+
 ## Plugin template
 This plugin is created using [unraid-plugin-template](https://github.com/dkaser/unraid-plugin-template).
