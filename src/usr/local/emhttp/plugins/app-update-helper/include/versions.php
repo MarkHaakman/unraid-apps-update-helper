@@ -6,11 +6,14 @@
 require_once __DIR__ . '/common.php';
 require_once __DIR__ . '/handlers.php';
 
-const AUH_VERSION_CACHE_FILE = '/tmp/docker_versions_cache_v7.json';
-const AUH_VERSION_CACHE_TTL  = 3600;
-const AUH_VERSION_FAILED_TTL = 600;
-const AUH_EARLIEST_CREATED   = 946684800; // 2000-01-01: image creation dates before it are placeholders
-const AUH_AUTO_UPDATE_TYPES  = ['Build', 'Patch', 'Minor'];
+const AUH_VERSION_CACHE_FILE  = '/tmp/docker_versions_cache_v8.json';
+const AUH_VERSION_CACHE_TTL   = 3600;
+const AUH_VERSION_FAILED_TTL  = 600;
+const AUH_VERSION_TAG_PATTERN = '/^v?\d+(?:\.\d+)+$/';
+const AUH_TAG_LIST_PAGES      = 10; // of up to 1000 tags each
+const AUH_TAG_DIGEST_LOOKUPS  = 50;
+const AUH_EARLIEST_CREATED    = 946684800; // 2000-01-01: image creation dates before it are placeholders
+const AUH_AUTO_UPDATE_TYPES   = ['Build', 'Patch', 'Minor'];
 
 /**
  * @return array{0: string, 1: string, 2: string}
@@ -90,8 +93,8 @@ function curlMultiFetch(CurlMultiHandle $mh, array $requests): array
  * the registry flow (auth realm, token, manifest, per-arch manifest, config blob, blob redirect) runs for all images in
  * parallel, so the total time is a handful of round trips instead of growing with the number of images.
  *
- * Docker Hub images whose labels and environment hold no version also get tags: the version tags of the repository's
- * most recent tags by digest, to tell the version from the digest.
+ * Images whose labels and environment hold no usable version (auhIsAppVersion()) also get tags: the repository's
+ * newest version tags by digest, to tell the version from the digest.
  *
  * @param array<string, array{0: string, 1: string, 2: string}> $images cache key => [registry, repository, tag]
  * @return array<string, array{labels: array<mixed>, env: array<mixed>, created: string, digest: string, tags: array<string, string>, found: bool}>
@@ -262,35 +265,94 @@ function fetchRemoteImageInfos(array $images): array
         ];
     }
 
-    // 7. Without a version in the image, find it from the Docker Hub tags that point to the same digest
-    $tagRequests = [];
+    // 7. Without a usable version in the image, find it from the version tags that point to the same digest. Docker Hub
+    // lists tags with their digest; other registries only list tag names.
+    $hubRequests  = [];
+    $listRequests = [];
     foreach ($results as $key => $result) {
         [$registry, $repository] = $images[$key];
-        if ($result['found'] && $registry === 'registry-1.docker.io' && extractVersionFromLabels($result['labels'], $result['env']) === 'Unknown') {
-            $tagRequests[$key] = [CURLOPT_URL => "https://hub.docker.com/v2/repositories/{$repository}/tags?page_size=100"];
+        if ( ! $result['found'] || auhIsAppVersion(extractVersionFromLabels($result['labels'], $result['env']))) {
+            continue;
+        }
+        if ($registry === 'registry-1.docker.io') {
+            $hubRequests[$key] = [CURLOPT_URL => "https://hub.docker.com/v2/repositories/{$repository}/tags?page_size=100"];
+        } else {
+            $listRequests[$key] = [
+                CURLOPT_URL        => "https://{$registry}/v2/{$repository}/tags/list?n=1000",
+                CURLOPT_HEADER     => true,
+                CURLOPT_HTTPHEADER => ["Authorization: Bearer {$tokens["{$registry}/{$repository}"]}"],
+            ];
         }
     }
 
-    foreach (curlMultiFetch($mh, $tagRequests) as $key => $response) {
+    foreach (curlMultiFetch($mh, $hubRequests) as $key => $response) {
         $tagData = json_decode($response['body'], true);
-        $tagList = is_array($tagData) && is_array($tagData['results'] ?? null) ? $tagData['results'] : [];
-        $tags    = [];
-        foreach ($tagList as $tag) {
+        foreach (is_array($tagData) && is_array($tagData['results'] ?? null) ? $tagData['results'] : [] as $tag) {
             $name   = is_array($tag) && is_string($tag['name'] ?? null) ? $tag['name'] : '';
             $digest = is_array($tag) && is_string($tag['digest'] ?? null) ? $tag['digest'] : '';
-            // Only plain version tags (1.2.3, v1.2); of those on one digest the most specific one (1.2.3 over 1.2)
-            if ($digest !== '' && preg_match('/^v?\d+(?:\.\d+)+$/', $name) && strlen($name) > strlen($tags[$digest] ?? '')) {
-                $tags[$digest] = ltrim($name, 'v');
+            if (isset($results[$key])) {
+                $results[$key]['tags'] = auhAddVersionTag($results[$key]['tags'], $name, $digest);
             }
         }
-        if (isset($results[$key])) {
-            $results[$key]['tags'] = $tags;
+    }
+
+    // 8. Other registries: list all tag names (GHCR puts the newest last), following the pagination links
+    $tagNames = [];
+    for ($page = 0; $page < AUH_TAG_LIST_PAGES && $listRequests !== []; $page++) {
+        $nextRequests = [];
+        foreach (curlMultiFetch($mh, $listRequests) as $key => $response) {
+            $tagData = json_decode(substr($response['body'], $response['headerSize']), true);
+            foreach (is_array($tagData) && is_array($tagData['tags'] ?? null) ? $tagData['tags'] : [] as $name) {
+                if (is_string($name) && preg_match(AUH_VERSION_TAG_PATTERN, $name)) {
+                    $tagNames[$key][] = $name;
+                }
+            }
+            // Only relative links: the token must not go to another host
+            $headerStr = substr($response['body'], 0, $response['headerSize']);
+            if (preg_match('/^link:\s*<(\/[^\/>][^>]*)>;\s*rel="?next/mi', $headerStr, $matches)) {
+                $nextRequests[$key] = [CURLOPT_URL => "https://{$images[$key][0]}{$matches[1]}"] + $listRequests[$key];
+            }
+        }
+        $listRequests = $nextRequests;
+    }
+
+    // 9. Ask for the digests of the highest version tags
+    $digestRequests = [];
+    $digestTags     = [];
+    foreach ($tagNames as $key => $names) {
+        usort($names, fn (string $a, string $b): int => version_compare(ltrim($b, 'v'), ltrim($a, 'v')));
+        foreach (array_slice($names, 0, AUH_TAG_DIGEST_LOOKUPS) as $name) {
+            $digestRequests["{$key} {$name}"] = $manifestOptions($key, $name) + [CURLOPT_HEADER => true, CURLOPT_NOBODY => true];
+            $digestTags["{$key} {$name}"]     = [$key, $name];
+        }
+    }
+
+    foreach (curlMultiFetch($mh, $digestRequests) as $requestKey => $response) {
+        [$key, $name] = $digestTags[$requestKey];
+        if ($response['code'] === 200 && isset($results[$key]) && preg_match('/^docker-content-digest:\s*(sha256:[0-9a-f]+)/mi', $response['body'], $matches)) {
+            $results[$key]['tags'] = auhAddVersionTag($results[$key]['tags'], $name, $matches[1]);
         }
     }
 
     curl_multi_close($mh);
 
     return $results;
+}
+
+/**
+ * Adds a tag to the versions by digest if it is a plain version tag (1.2.3, v1.2). Of the tags on one digest, the most
+ * specific one is kept (1.2.3 over 1.2).
+ *
+ * @param array<string, string> $tags version by digest
+ * @return array<string, string>
+ */
+function auhAddVersionTag(array $tags, string $name, string $digest): array
+{
+    $version = ltrim($name, 'v');
+    if ($digest !== '' && preg_match(AUH_VERSION_TAG_PATTERN, $name) && strlen($version) > strlen($tags[$digest] ?? '')) {
+        $tags[$digest] = $version;
+    }
+    return $tags;
 }
 
 /**
@@ -346,7 +408,7 @@ function compareVersions(string $local, string $remote): string
         }
     }
 
-    if ($localBase === $remoteBase && count($localParts) > 1 && count($remoteParts) > 1) {
+    if ($localBase === $remoteBase && auhIsAppVersion($localBase) && count($localParts) > 1 && count($remoteParts) > 1) {
         preg_match('/\d+$/', $localParts[1], $lBuildMatch);
         preg_match('/\d+$/', $remoteParts[1], $rBuildMatch);
         $lBuild = isset($lBuildMatch[0]) ? (int)$lBuildMatch[0] : 0;
@@ -371,6 +433,7 @@ function compareVersions(string $local, string $remote): string
  * Corrects the version comparison with the image digests, when both are known: the local image is up to date when it
  * was pulled from the digest the tag points to now, and outdated otherwise, even when the versions don't show it
  * (no version, the same version rebuilt, or a build counter that started over, like LinuxServer's ls99 -> ls10).
+ * Only a real version that stayed the same makes it a build: two images both labelled "main" can differ by anything.
  *
  * @param list<string> $localDigests digests from the local image's RepoDigests
  */
@@ -385,7 +448,7 @@ function applyDigestCheck(string $updateType, string $local, string $remote, str
     if ($updateType !== "") {
         return $updateType;
     }
-    if ($local !== "Unknown" && $remote !== "Unknown" && explode('-', $local)[0] === explode('-', $remote)[0]) {
+    if (auhIsAppVersion($local) && auhIsAppVersion($remote) && explode('-', $local)[0] === explode('-', $remote)[0]) {
         return "Build";
     }
     return "Update Available";
@@ -518,18 +581,24 @@ function auhVersionRows(bool $fresh = false): array
 
         $remoteVersion = extractVersionFromLabels($remoteInfo['labels'], $remoteInfo['env']);
 
-        // Images without a version: take it from the Docker Hub version tag that points to the image's digest
+        // Images without a usable version: take it from the version tag that points to the image's digest
         $tagVersions = array_filter($remoteInfo['tags'], 'is_string');
-        if ($remoteVersion === "Unknown" && is_string($tagVersions[$remoteInfo['digest']] ?? null)) {
-            $remoteVersion = $tagVersions[$remoteInfo['digest']];
+        if ( ! auhIsAppVersion($remoteVersion)) {
+            $remoteVersion = $tagVersions[$remoteInfo['digest']] ?? $remoteVersion;
         }
-        if ($localVersion === "Unknown") {
+        if ( ! auhIsAppVersion($localVersion)) {
             foreach ($digests as $digest) {
-                if (is_string($tagVersions[$digest] ?? null)) {
+                if (isset($tagVersions[$digest])) {
                     $localVersion = $tagVersions[$digest];
                     break;
                 }
             }
+        }
+
+        // A branch or base image version can't be compared with a real version (24.04 -> 9.3.10 is no downgrade)
+        if (auhIsAppVersion($localVersion) !== auhIsAppVersion($remoteVersion)) {
+            $localVersion  = auhIsAppVersion($localVersion) ? $localVersion : "Unknown";
+            $remoteVersion = auhIsAppVersion($remoteVersion) ? $remoteVersion : "Unknown";
         }
 
         $updateType   = compareVersions($localVersion, $remoteVersion);

@@ -1,6 +1,7 @@
 Menu="Docker"
 Title="App Update Helper"
 Icon="arrow-circle-o-up"
+Tag="arrow-circle-o-up"
 ---
 <?php
 require_once '/usr/local/emhttp/plugins/app-update-helper/include/common.php';

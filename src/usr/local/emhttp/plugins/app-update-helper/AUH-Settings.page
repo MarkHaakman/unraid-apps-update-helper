@@ -1,6 +1,7 @@
 Menu="Utilities"
 Title="App Update Helper"
 Icon="arrow-circle-o-up"
+Tag="arrow-circle-o-up"
 Markdown="false"
 ---
 <?php
@@ -20,7 +21,7 @@ sort($auhContainers);
     <input type="hidden" name="#file" value="app-update-helper/app-update-helper.cfg">
     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(auhCsrfToken(), ENT_QUOTES); ?>">
 
-    <div class="title"><span class="left">Backup before update</span></div>
+    <div class="title"><span class="left">Backups</span></div>
 
     <dl>
         <dt>Backup destination:</dt>

@@ -197,8 +197,8 @@ function auhBackup(string $name, array $config, string $logFile, AuhContainerHan
     }
     $labels  = is_array($info['Config'] ?? null) && is_array($info['Config']['Labels'] ?? null) ? $info['Config']['Labels'] : [];
     $env     = is_array($info['Config'] ?? null) && is_array($info['Config']['Env'] ?? null) ? $info['Config']['Env'] : [];
-    $version = trim((string)preg_replace('/[^A-Za-z0-9._+-]+/', '-', extractVersionFromLabels($labels, $env)), '-');
-    $version = in_array($version, ['', 'Unknown'], true) ? '' : "_{$version}";
+    $version = extractVersionFromLabels($labels, $env);
+    $version = auhIsAppVersion($version) ? '_' . trim((string)preg_replace('/[^A-Za-z0-9._+-]+/', '-', $version), '-') : '';
     $archive = "{$targetDir}/{$name}{$version}_" . date('Ymd_His') . ".{$extension}";
 
     // --ignore-case applies to the --exclude options after it, so */cache/* also skips Cache/

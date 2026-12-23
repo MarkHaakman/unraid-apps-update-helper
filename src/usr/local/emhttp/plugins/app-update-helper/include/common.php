@@ -96,6 +96,16 @@ function extractVersionFromLabels(array $labels, array $env = []): string
 }
 
 /**
+ * Whether a version found in an image says something about the application. Not a branch or channel name ("main",
+ * "latest", "Unknown"), a commit ("sha-1a2b3c4"), or an Ubuntu release ("24.04"): images built on Ubuntu inherit its
+ * version label when they don't set their own.
+ */
+function auhIsAppVersion(string $version): bool
+{
+    return preg_match('/\d/', $version) === 1 && preg_match('/^(?:sha-.*|(?:1[4-9]|[2-9]\d)\.(?:04|10))$/', $version) !== 1;
+}
+
+/**
  * Whether the configured backup destination is usable.
  *
  * @param array<string, string> $config
