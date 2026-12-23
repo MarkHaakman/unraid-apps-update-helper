@@ -4,7 +4,7 @@
 <PLUGIN 
   name="app-update-helper"
   author="Mark Haakman"
-  version="0.5.0"
+  version="0.5.1"
   launch="Settings/AUH-Settings"
   pluginURL="https://raw.githubusercontent.com/MarkHaakman/unraid-apps-update-helper/main/plugin/app-update-helper.plg"
   
@@ -16,7 +16,40 @@
 <CHANGES>
 <![CDATA[
 
+### 0.5.1
+
+## Fixed
+
+- The real version is now shown for images labelled with a branch name (such as "main") or with the version of their base image (such as Ubuntu's "24.04"). It is looked up from the registry's version tags, now also for GHCR and other registries besides Docker Hub.
+- An update is only classified as a build when the version is known and stayed the same. If the versions can't be compared it shows "Update Available", which the nightly run and Backup and Update All skip.
+- Backup file names no longer contain a branch name or base image version.
+- The plugin icon is shown in the App Update Helper page headers.
+
+## Changed
+
+- The settings heading "Backup before update" is now "Backups".
+
+**Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.5.0...0.5.1
+
 ### 0.5.0
+
+## New
+
+- **Nightly automatic backup and update** (off by default, see Settings > App Update Helper). At a random time between 03:00 and 06:00, running containers with appdata are stopped, backed up, updated on the weekdays you choose, and started again in start order. Only build, patch and minor updates are installed, once they have been out for a configurable number of days. Major updates are never installed automatically.
+- **Backup and Update All** button for every update that isn't major.
+- **Backup** button on every container, to back up without updating.
+- **OpenCloud support**: backups keep its extended attributes, and config changes needed by a new version are checked and applied to opencloud.yaml before updating.
+
+## Improved
+
+- Containers are listed in Unraid's start order.
+- Patch and build updates no longer ask for confirmation.
+- Cache and log folders are excluded from backups by default, and exclusions now ignore case.
+
+## Fixed
+
+- Updates are detected by image digest, so they also show when the version number doesn't reveal them.
+- Versions are found for more images that have no version label.
 
 **Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.4.2...0.5.0
 
@@ -24,18 +57,14 @@
 
 **Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.4.1...0.4.2
 
-### 0.4.1
-
-**Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.4.0...0.4.1
-
 
 For older releases, see https://github.com/MarkHaakman/unraid-apps-update-helper/releases
 ]]>
 </CHANGES>
 
-<FILE Name="/boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.0-noarch-1.txz">
-<URL>https://github.com/MarkHaakman/unraid-apps-update-helper/releases/download/0.5.0/unraid-apps-update-helper-0.5.0-noarch-1.txz</URL>
-<SHA256>1845b82c32f59eae854e3c18a7e6c687334527e4aa05fced898c461b3210ba19</SHA256>
+<FILE Name="/boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.1-noarch-1.txz">
+<URL>https://github.com/MarkHaakman/unraid-apps-update-helper/releases/download/0.5.1/unraid-apps-update-helper-0.5.1-noarch-1.txz</URL>
+<SHA256>39fa796c9913aab54128d0a6ca06e94bbbea7103647893fc6b13ac5a8a703e88</SHA256>
 </FILE>
 
 <!--
@@ -44,10 +73,10 @@ The 'install' script.
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
-upgradepkg --install-new /boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.0-noarch-1.txz
+upgradepkg --install-new /boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.1-noarch-1.txz
 
 # cleanup old versions
-rm -f $(ls /boot/config/plugins/app-update-helper/unraid-apps-update-helper-*.txz 2>/dev/null | grep -v '0.5.0')
+rm -f $(ls /boot/config/plugins/app-update-helper/unraid-apps-update-helper-*.txz 2>/dev/null | grep -v '0.5.1')
 
 # Nightly backup & update: starts at 03:00 and does nothing unless it is enabled in Settings
 echo '0 3 * * * /usr/bin/php -q /usr/local/emhttp/plugins/app-update-helper/scripts/nightly.php > /dev/null 2>&1' > /boot/config/plugins/app-update-helper/app-update-helper.cron
@@ -56,7 +85,7 @@ echo '0 3 * * * /usr/bin/php -q /usr/local/emhttp/plugins/app-update-helper/scri
 echo ""
 echo "----------------------------------------------------"
 echo " app-update-helper has been installed."
-echo " Version: 0.5.0"
+echo " Version: 0.5.1"
 echo "----------------------------------------------------"
 echo ""
 ]]>
