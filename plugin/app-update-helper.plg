@@ -4,7 +4,7 @@
 <PLUGIN 
   name="app-update-helper"
   author="Mark Haakman"
-  version="0.5.1"
+  version="0.5.2"
   launch="Settings/AUH-Settings"
   pluginURL="https://raw.githubusercontent.com/MarkHaakman/unraid-apps-update-helper/main/plugin/app-update-helper.plg"
   
@@ -15,6 +15,20 @@
 
 <CHANGES>
 <![CDATA[
+
+### 0.5.2
+
+## New
+
+- **Refresh All** button below the table: looks up every container's newest version again instead of using the cached versions.
+
+## Changed
+
+- The table now shows when an update is installed automatically: "auto-update tonight", or in how many days. This takes the update days you chose into account, also for updates that still have to wait for the minimum number of days since release.
+- The nightly backup and update status is now shown below the table.
+- The settings page now always shows that major and unknown version bumps are never updated automatically.
+
+**Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.5.1...0.5.2
 
 ### 0.5.1
 
@@ -53,18 +67,14 @@
 
 **Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.4.2...0.5.0
 
-### 0.4.2
-
-**Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.4.1...0.4.2
-
 
 For older releases, see https://github.com/MarkHaakman/unraid-apps-update-helper/releases
 ]]>
 </CHANGES>
 
-<FILE Name="/boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.1-noarch-1.txz">
-<URL>https://github.com/MarkHaakman/unraid-apps-update-helper/releases/download/0.5.1/unraid-apps-update-helper-0.5.1-noarch-1.txz</URL>
-<SHA256>39fa796c9913aab54128d0a6ca06e94bbbea7103647893fc6b13ac5a8a703e88</SHA256>
+<FILE Name="/boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.2-noarch-1.txz">
+<URL>https://github.com/MarkHaakman/unraid-apps-update-helper/releases/download/0.5.2/unraid-apps-update-helper-0.5.2-noarch-1.txz</URL>
+<SHA256>f3ff366fd3ae1c71b8485bd57e3e28b1e7c4503cdbb76748b4f0d17b42eaf8eb</SHA256>
 </FILE>
 
 <!--
@@ -73,10 +83,10 @@ The 'install' script.
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
-upgradepkg --install-new /boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.1-noarch-1.txz
+upgradepkg --install-new /boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.2-noarch-1.txz
 
 # cleanup old versions
-rm -f $(ls /boot/config/plugins/app-update-helper/unraid-apps-update-helper-*.txz 2>/dev/null | grep -v '0.5.1')
+rm -f $(ls /boot/config/plugins/app-update-helper/unraid-apps-update-helper-*.txz 2>/dev/null | grep -v '0.5.2')
 
 # Nightly backup & update: starts at 03:00 and does nothing unless it is enabled in Settings
 echo '0 3 * * * /usr/bin/php -q /usr/local/emhttp/plugins/app-update-helper/scripts/nightly.php > /dev/null 2>&1' > /boot/config/plugins/app-update-helper/app-update-helper.cron
@@ -85,7 +95,7 @@ echo '0 3 * * * /usr/bin/php -q /usr/local/emhttp/plugins/app-update-helper/scri
 echo ""
 echo "----------------------------------------------------"
 echo " app-update-helper has been installed."
-echo " Version: 0.5.1"
+echo " Version: 0.5.2"
 echo "----------------------------------------------------"
 echo ""
 ]]>
