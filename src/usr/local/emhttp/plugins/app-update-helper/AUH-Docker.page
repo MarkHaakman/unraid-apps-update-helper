@@ -61,18 +61,8 @@ foreach ($auhDayNames as $auhDay => $auhDayName) {
     .auh-bulk { margin-top: 12px; }
     .auh-bulk-list { text-align: left; max-height: 40vh; overflow: auto; margin: 0 0 8px 0; padding-left: 20px; }
     .auh-auto-note { display: block; font-weight: normal; font-size: 11px; opacity: 0.75; }
-    .auh-nightly { margin: 0 0 10px 0; }
+    .auh-nightly { margin: 12px 0 0 0; }
 </style>
-
-<p class="auh-nightly">
-<?php if ($auhAutoEnabled) { ?>
-    Nightly backup &amp; update is on: running containers are backed up every night between 03:00 and 06:00<?= $auhUpdateDays === [] ? ', with no update days' : ' and updated on ' . implode(', ', $auhUpdateDays); ?>.
-    <?= $auhBackupReady ? '' : '<b>Set a backup destination in Settings &gt; App Update Helper, or the nightly run fails.</b>'; ?>
-<?php } else { ?>
-    Nightly backup &amp; update is off (Settings &gt; App Update Helper).
-<?php } ?>
-    <span id="auh-nightly-job"></span>
-</p>
 
 <table class="version-table" id="app-versions-table">
     <thead>
@@ -94,6 +84,16 @@ foreach ($auhDayNames as $auhDay => $auhDayName) {
 </table>
 
 <div class="auh-bulk" id="auh-bulk"></div>
+
+<p class="auh-nightly">
+<?php if ($auhAutoEnabled) { ?>
+    Nightly backup &amp; update is on: running containers are backed up every night between 03:00 and 06:00<?= $auhUpdateDays === [] ? ', with no update days' : ' and updated on ' . implode(', ', $auhUpdateDays); ?>.
+    <?= $auhBackupReady ? '' : '<b>Set a backup destination in Settings &gt; App Update Helper, or the nightly run fails.</b>'; ?>
+<?php } else { ?>
+    Nightly backup &amp; update is off (Settings &gt; App Update Helper).
+<?php } ?>
+    <span id="auh-nightly-job"></span>
+</p>
 
 <div class="auh-modal-overlay" id="auh-log-overlay">
     <div class="auh-modal">
@@ -198,7 +198,7 @@ function jobLabel(job) {
     return {restore: 'Restore', backup: 'Backup', backup_update: 'Backup & update', nightly: 'Nightly backup & update'}[job.mode] || 'Update';
 }
 
-// The nightly run is one job for all containers (container ''); its status shows above the table.
+// The nightly run is one job for all containers (container ''); its status shows below the table.
 function renderNightlyJob() {
     let job = latestJobFor('');
     if (!job) {
@@ -215,13 +215,14 @@ function renderNightlyJob() {
     $("#auh-nightly-job").html(html);
 }
 
-// What the nightly run does with the update: install it (on the next update day), wait, or never.
+// When the nightly run installs the update (nights counts from tonight, to the first update day after the minimum
+// release age), or why it never does.
 function autoNote(app) {
     let auto = app.auto;
     if (!auto) return "";
-    let text = auto.eligible ? "auto-update next update night"
-        : auto.wait > 0 ? `auto-update in ${auto.wait} day${auto.wait === 1 ? '' : 's'}`
-        : `no auto-update: ${auto.reason}`;
+    let text = auto.nights === null ? `no auto-update: ${auto.reason}`
+        : auto.nights === 0 ? "auto-update tonight"
+        : `auto-update in ${auto.nights} day${auto.nights === 1 ? '' : 's'}`;
     return `<span class="auh-auto-note">${escapeHtml(text)}</span>`;
 }
 

@@ -113,10 +113,11 @@ sort($auhContainers);
             Build <input type="number" min="0" name="auto_min_days_build" value="<?= $auhValue('auto_min_days_build'); ?>" style="width:60px">
             Patch <input type="number" min="0" name="auto_min_days_patch" value="<?= $auhValue('auto_min_days_patch'); ?>" style="width:60px">
             Minor <input type="number" min="0" name="auto_min_days_minor" value="<?= $auhValue('auto_min_days_minor'); ?>" style="width:60px">
+            <br>Major and unknown version bumps are never updated automatically.
         </dd>
     </dl>
     <blockquote class="inline_help">
-        <p>An update is only installed automatically once its newest version was released (the Released column on the Docker tab) at least this many days ago. Waiting keeps a malicious or broken release away long enough to be found and pulled, and picks up the fixes that often follow a new version. Major updates, and updates whose versions can't be compared, are never installed automatically.</p>
+        <p>An update is only installed automatically once its newest version was released (the Released column on the Docker tab) at least this many days ago. Waiting keeps a malicious or broken release away long enough to be found and pulled, and picks up the fixes that often follow a new version. Unknown version bumps are updates whose versions can't be compared ("Update Available").</p>
     </blockquote>
 
     <dl>

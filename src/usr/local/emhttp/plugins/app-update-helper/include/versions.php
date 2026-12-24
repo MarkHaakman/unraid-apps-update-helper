@@ -685,3 +685,51 @@ function auhIsUpdateDay(array $config, int $time): bool
 {
     return in_array(date('w', $time), auhConfigList($config['auto_update_days'] ?? ''), true);
 }
+
+/**
+ * The time cron starts the nightly run (03:00), $days calendar days from today.
+ */
+function auhNightlyTime(int $days): int
+{
+    return (int)mktime(3, 0, 0, (int)date('n'), (int)date('j') + $days);
+}
+
+/**
+ * Whether the next nightly run is today (0) or tomorrow (1). It starts at a random time between 03:00 and 06:00, so
+ * in those hours it's still today's as long as no nightly job was queued.
+ */
+function auhDaysUntilNextRun(): int
+{
+    $start = auhNightlyTime(0);
+    if (time() < $start) {
+        return 0;
+    }
+    if (time() >= $start + 3 * 3600) {
+        return 1;
+    }
+    foreach (auhReadJobs() as $job) {
+        if ($job['mode'] === AUH_MODE_NIGHTLY && $job['created'] >= $start) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * How many nights after the next nightly run ($nextRun days from today) an update is installed: on the first update
+ * day by which it waited $wait more days. 0 is the next run itself; null when no update days are set.
+ *
+ * @param array<string, string> $config
+ */
+function auhNightsUntilUpdate(int $wait, array $config, int $nextRun): ?int
+{
+    // Days since release are counted in UTC days (auhDaysSince()), so the wait is too
+    $today = (int)floor(time() / 86400);
+    for ($night = 0; $night <= $wait + 8; $night++) {
+        $time = auhNightlyTime($nextRun + $night);
+        if (max(0, (int)floor($time / 86400) - $today) >= $wait && auhIsUpdateDay($config, $time)) {
+            return $night;
+        }
+    }
+    return null;
+}
