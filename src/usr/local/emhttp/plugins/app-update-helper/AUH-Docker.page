@@ -83,7 +83,7 @@ foreach ($auhDayNames as $auhDay => $auhDayName) {
     </tbody>
 </table>
 
-<div class="auh-bulk" id="auh-bulk"></div>
+<div class="auh-bulk"><span id="auh-bulk"></span> <input type="button" id="auh-refresh" value="Refresh All"></div>
 
 <p class="auh-nightly">
 <?php if ($auhAutoEnabled) { ?>
@@ -120,6 +120,8 @@ let auhPollXhr = null;     // in-flight status request; only one may run at a ti
 const AUH_DONE_VISIBLE_SECONDS = 3600;
 let auhLogJob = null;    // job whose log is shown in the modal
 let auhLogOffset = 0;
+let auhRefreshing = false;    // a "Refresh All" request is running
+let auhReloadPending = false; // the table must be loaded again after it
 
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -370,8 +372,36 @@ function enqueueAll(names) {
     });
 }
 
+// Looks every image up again in its registry instead of using the cached versions.
+function refreshAll() {
+    if (auhRefreshing) return;
+    auhRefreshing = true;
+    auhApps = {};
+    auhOrder = [];
+    renderBulkButton();
+    $("#auh-refresh").prop('disabled', true);
+    $("#app-versions-body").html("<tr><td colspan='7' style='text-align:center;'><div class='plugin-spinner'></div> Refreshing versions... this may take a moment.</td></tr>");
+    fetchTable({refresh: 1}).always(function() {
+        auhRefreshing = false;
+        $("#auh-refresh").prop('disabled', false);
+        if (auhReloadPending) {
+            auhReloadPending = false;
+            loadTable();
+        }
+    });
+}
+
 function loadTable() {
-    $.getJSON("/plugins/app-update-helper/api.php", function(data) {
+    // During a refresh, load again afterwards: the refresh may have read the containers before a job changed them
+    if (auhRefreshing) {
+        auhReloadPending = true;
+        return;
+    }
+    fetchTable({});
+}
+
+function fetchTable(params) {
+    return $.getJSON("/plugins/app-update-helper/api.php", params, function(data) {
         let html = "";
         auhApps = {};
         auhOrder = [];
@@ -596,6 +626,8 @@ $(function() {
         e.stopPropagation();
         confirmUpdateAll();
     });
+
+    $("#auh-refresh").on('click', refreshAll);
 
     $(document).on('click', '.auh-restore', function(e) {
         e.stopPropagation();
