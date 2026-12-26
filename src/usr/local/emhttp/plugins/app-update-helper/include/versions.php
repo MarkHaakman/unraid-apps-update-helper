@@ -6,7 +6,7 @@
 require_once __DIR__ . '/common.php';
 require_once __DIR__ . '/handlers.php';
 
-const AUH_VERSION_CACHE_FILE  = '/tmp/docker_versions_cache_v8.json';
+const AUH_VERSION_CACHE_FILE  = '/tmp/docker_versions_cache_v9.json';
 const AUH_VERSION_CACHE_TTL   = 3600;
 const AUH_VERSION_FAILED_TTL  = 600;
 const AUH_VERSION_TAG_PATTERN = '/^v?\d+(?:\.\d+)+$/';
@@ -94,14 +94,16 @@ function curlMultiFetch(CurlMultiHandle $mh, array $requests): array
  * parallel, so the total time is a handful of round trips instead of growing with the number of images.
  *
  * Images whose labels and environment hold no usable version (auhIsAppVersion()) also get tags: the repository's
- * newest version tags by digest, to tell the version from the digest.
+ * newest version tags by digest, to tell the version from the digest. So do the images in $needTags, whose installed
+ * image holds no usable version: a publisher may only have started labelling with a later release.
  *
- * @param array<string, array{0: string, 1: string, 2: string}> $images cache key => [registry, repository, tag]
+ * @param array<string, array{0: string, 1: string, 2: string}> $images   cache key => [registry, repository, tag]
+ * @param array<string, true>                                   $needTags cache keys to always look up the tags of
  * @return array<string, array{labels: array<mixed>, env: array<mixed>, created: string, digest: string, tags: array<string, string>, found: bool}>
  *         keyed like $images; found is false when any step of the lookup failed, true when the image config was read
  *         (even without labels)
  */
-function fetchRemoteImageInfos(array $images): array
+function fetchRemoteImageInfos(array $images, array $needTags = []): array
 {
     $results = [];
     foreach ($images as $key => $_) {
@@ -265,13 +267,14 @@ function fetchRemoteImageInfos(array $images): array
         ];
     }
 
-    // 7. Without a usable version in the image, find it from the version tags that point to the same digest. Docker Hub
-    // lists tags with their digest; other registries only list tag names.
+    // 7. Without a usable version in the remote or installed image, find it from the version tags that point to the same
+    // digest. Docker Hub lists tags with their digest; other registries only list tag names.
     $hubRequests  = [];
     $listRequests = [];
     foreach ($results as $key => $result) {
         [$registry, $repository] = $images[$key];
-        if ( ! $result['found'] || auhIsAppVersion(extractVersionFromLabels($result['labels'], $result['env']))) {
+        $hasVersion              = auhIsAppVersion(extractVersionFromLabels($result['labels'], $result['env']));
+        if ( ! $result['found'] || ($hasVersion && ! isset($needTags[$key]))) {
             continue;
         }
         if ($registry === 'registry-1.docker.io') {
@@ -503,20 +506,28 @@ function auhVersionRows(bool $fresh = false): array
     }
     $containers = array_filter($containers, 'is_array');
 
-    // Look up every image that isn't cached in one parallel batch
+    // Look up every image that isn't cached in one parallel batch. An entry cached without the tags is looked up again
+    // when an installed image turns out to need them.
     $uncached = [];
+    $needTags = [];
     foreach ($containers as $c) {
         $config = is_array($c['Config'] ?? null) ? $c['Config'] : [];
+        $labels = is_array($config['Labels'] ?? null) ? $config['Labels'] : [];
+        $env    = is_array($config['Env'] ?? null) ? $config['Env'] : [];
         $image  = parseDockerImage(is_string($config['Image'] ?? null) ? $config['Image'] : '');
 
         $cacheKey = "{$image[0]}/{$image[1]}:{$image[2]}";
-        if ( ! is_array($cache[$cacheKey] ?? null)) {
+        $entry    = $cache[$cacheKey] ?? null;
+        if ( ! auhIsAppVersion(extractVersionFromLabels($labels, $env))) {
+            $needTags[$cacheKey] = true;
+        }
+        if ( ! is_array($entry) || (isset($needTags[$cacheKey]) && ($entry['tagged'] ?? false) !== true)) {
             $uncached[$cacheKey] = $image;
         }
     }
 
-    foreach (fetchRemoteImageInfos($uncached) as $cacheKey => $remoteInfo) {
-        $cache[$cacheKey] = $remoteInfo + ['fetched' => time()];
+    foreach (fetchRemoteImageInfos($uncached, $needTags) as $cacheKey => $remoteInfo) {
+        $cache[$cacheKey] = $remoteInfo + ['fetched' => time(), 'tagged' => isset($needTags[$cacheKey])];
     }
 
     // The registry digests each local image was pulled by, from one `docker image inspect` of all of them
