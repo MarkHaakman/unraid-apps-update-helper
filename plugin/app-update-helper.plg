@@ -4,7 +4,7 @@
 <PLUGIN 
   name="app-update-helper"
   author="Mark Haakman"
-  version="0.5.2"
+  version="0.5.3"
   launch="Settings/AUH-Settings"
   pluginURL="https://raw.githubusercontent.com/MarkHaakman/unraid-apps-update-helper/main/plugin/app-update-helper.plg"
   
@@ -15,6 +15,14 @@
 
 <CHANGES>
 <![CDATA[
+
+### 0.5.3
+
+## Fixed
+
+- The installed version is now also found when only the newest image has a version label. Before, it stayed "Unknown" and the nightly run never updated the container.
+
+**Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.5.2...0.5.3
 
 ### 0.5.2
 
@@ -45,36 +53,14 @@
 
 **Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.5.0...0.5.1
 
-### 0.5.0
-
-## New
-
-- **Nightly automatic backup and update** (off by default, see Settings > App Update Helper). At a random time between 03:00 and 06:00, running containers with appdata are stopped, backed up, updated on the weekdays you choose, and started again in start order. Only build, patch and minor updates are installed, once they have been out for a configurable number of days. Major updates are never installed automatically.
-- **Backup and Update All** button for every update that isn't major.
-- **Backup** button on every container, to back up without updating.
-- **OpenCloud support**: backups keep its extended attributes, and config changes needed by a new version are checked and applied to opencloud.yaml before updating.
-
-## Improved
-
-- Containers are listed in Unraid's start order.
-- Patch and build updates no longer ask for confirmation.
-- Cache and log folders are excluded from backups by default, and exclusions now ignore case.
-
-## Fixed
-
-- Updates are detected by image digest, so they also show when the version number doesn't reveal them.
-- Versions are found for more images that have no version label.
-
-**Full Changelog**: https://github.com/MarkHaakman/unraid-apps-update-helper/compare/0.4.2...0.5.0
-
 
 For older releases, see https://github.com/MarkHaakman/unraid-apps-update-helper/releases
 ]]>
 </CHANGES>
 
-<FILE Name="/boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.2-noarch-1.txz">
-<URL>https://github.com/MarkHaakman/unraid-apps-update-helper/releases/download/0.5.2/unraid-apps-update-helper-0.5.2-noarch-1.txz</URL>
-<SHA256>f3ff366fd3ae1c71b8485bd57e3e28b1e7c4503cdbb76748b4f0d17b42eaf8eb</SHA256>
+<FILE Name="/boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.3-noarch-1.txz">
+<URL>https://github.com/MarkHaakman/unraid-apps-update-helper/releases/download/0.5.3/unraid-apps-update-helper-0.5.3-noarch-1.txz</URL>
+<SHA256>b8c81cc69cc7f89e4896e0d92744c9b2744e9e8e568b0d64fccfbc9767ecdd5e</SHA256>
 </FILE>
 
 <!--
@@ -83,10 +69,10 @@ The 'install' script.
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
-upgradepkg --install-new /boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.2-noarch-1.txz
+upgradepkg --install-new /boot/config/plugins/app-update-helper/unraid-apps-update-helper-0.5.3-noarch-1.txz
 
 # cleanup old versions
-rm -f $(ls /boot/config/plugins/app-update-helper/unraid-apps-update-helper-*.txz 2>/dev/null | grep -v '0.5.2')
+rm -f $(ls /boot/config/plugins/app-update-helper/unraid-apps-update-helper-*.txz 2>/dev/null | grep -v '0.5.3')
 
 # Nightly backup & update: starts at 03:00 and does nothing unless it is enabled in Settings
 echo '0 3 * * * /usr/bin/php -q /usr/local/emhttp/plugins/app-update-helper/scripts/nightly.php > /dev/null 2>&1' > /boot/config/plugins/app-update-helper/app-update-helper.cron
@@ -95,7 +81,7 @@ echo '0 3 * * * /usr/bin/php -q /usr/local/emhttp/plugins/app-update-helper/scri
 echo ""
 echo "----------------------------------------------------"
 echo " app-update-helper has been installed."
-echo " Version: 0.5.2"
+echo " Version: 0.5.3"
 echo "----------------------------------------------------"
 echo ""
 ]]>
