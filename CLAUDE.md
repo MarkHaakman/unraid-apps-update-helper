@@ -32,6 +32,12 @@ The `.references/` directory holds several independent git repositories vendored
 - `phpstan.neon` / `.php-cs-fixer.dist.php` — static analysis and formatting config, scoped to `src/`.
 - `commitlint.config.js` — enforces Conventional Commits on every commit message.
 
+## No application names
+
+This repository is public and must not reveal which Docker applications the maintainer runs. Don't mention application, container or image names in code, comments, docs, commit messages, PRs or release notes. That includes details that identify an app, such as its exact version number or its own environment variables. Describe the behaviour instead ("an image labelled with a branch name") or use a placeholder (`<name>`, `1.2.3.4567`, `APP_BUILD_VERSION`).
+
+Exceptions: apps with their own handler in `include/handlers/`, and registries or image publishers the code has to handle (Docker Hub, GHCR, LinuxServer.io).
+
 ## Plugin description
 
 When a change adds or alters a big user-visible feature, update the plugin description in the same commit. It lives in three places, which must stay in sync:
